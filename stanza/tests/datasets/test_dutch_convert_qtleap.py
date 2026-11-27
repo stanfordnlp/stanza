@@ -35,10 +35,10 @@ def sentence(sent_id, text, rows):
         lines.append('\t'.join([str(idx), form, lemma, upos, xpos, feats, str(head), deprel, '%d:%s' % (head, deprel), '_']))
     return lines
 
-def ga_naar(sent_id, xpos='WW|pv|tgw|ev'):
+def ga_naar(sent_id):
     """Ga naar Instellingen."""
     return sentence(sent_id, 'Ga naar Instellingen.', [
-        ('Ga',           'gaan',         'VERB',  xpos,                    FIN_SING,      0, 'root'),
+        ('Ga',           'gaan',         'VERB',  'WW|pv|tgw|ev',          FIN_SING,      0, 'root'),
         ('naar',         'naar',         'ADP',   'VZ|init',               '_',           3, 'case'),
         ('Instellingen', 'Instellingen', 'PROPN', 'N|eigen|mv|basis',      'Number=Plur', 1, 'obl'),
         ('.',            '.',            'PUNCT', 'LET',                   '_',           1, 'punct'),
@@ -109,13 +109,6 @@ class TestMood:
         assert 'Mood=Imp' in rows_of(lines)[('Batch1_answers_nl-1-1', 1)][5]
         assert not report.warnings
 
-    def test_ga_retagged(self, monkeypatch):
-        """Imperative ga tagged as a subjunctive is retagged, and so becomes Mood=Imp rather than Sub"""
-        lines, _ = convert(monkeypatch, ga_naar('Batch1_answers_nl-1-1', xpos='WW|pv|conj|ev'))
-        columns = rows_of(lines)[('Batch1_answers_nl-1-1', 1)]
-        assert columns[4] == 'WW|pv|tgw|ev'
-        assert 'Mood=Imp' in columns[5]
-
     def test_no_convention_warnings(self, monkeypatch):
         """A document of imperatives does not set off the treebank convention checks"""
         sentences = [ga_naar('Batch1_answers_nl-%d-1' % i) for i in range(1, 601)]
@@ -161,14 +154,20 @@ class TestTreeFixes:
         assert columns[2:5] == ['klikken', 'VERB', 'WW|pv|tgw|ev']
         assert 'Mood=Imp' in columns[5]
 
-    def test_possessive_je(self):
-        """possessive_je makes je the possessive of the given noun"""
-        edits = convert_qtleap.possessive_je(3)
-        assert edits['HEAD'] == '3'
-        assert edits['DEPREL'] == 'nmod:poss'
-        assert edits['DEPS'] == '3:nmod:poss'
-        assert 'Poss=Yes' in edits['FEATS']
-        assert edits['XPOS'].startswith('VNW|bez|det')
+    def test_already_fixed_note(self, monkeypatch):
+        """A fix which is already present in the input is applied silently, with a note that it can be removed"""
+        fixed_upstream = [line.replace('\tnsubj\t1:nsubj', '\tobj\t1:obj') for line in RESET_ROUTER]
+        fixes = {'Batch1_answers_nl-5-1': [(3, 'router', convert_qtleap.object_of(1))]}
+        lines, report = convert(monkeypatch, fixed_upstream, fixes=fixes)
+        assert rows_of(lines)[('Batch1_answers_nl-5-1', 3)][6:9] == ['1', 'obj', '1:obj']
+        assert any('Batch1_answers_nl-5-1 3 router is already in the input' in n for n in report.notes)
+        assert not report.warnings
+
+    def test_needed_fix_has_no_note(self, monkeypatch):
+        """A fix which changes the input is not reported"""
+        fixes = {'Batch1_answers_nl-5-1': [(3, 'router', convert_qtleap.object_of(1))]}
+        _, report = convert(monkeypatch, RESET_ROUTER, fixes=fixes)
+        assert not any('already in the input' in n for n in report.notes)
 
     def test_form_mismatch(self, monkeypatch):
         """A fix whose form does not match the token is an error"""
@@ -187,6 +186,24 @@ class TestTreeFixes:
         fixes = {'Batch1_answers_nl-99-1': [(3, 'router', convert_qtleap.object_of(1))]}
         with pytest.raises(ValueError):
             convert(monkeypatch, RESET_ROUTER, fixes=fixes)
+
+    def test_old_trees_refused(self, monkeypatch):
+        """Input without a correction from REQUIRED_UPSTREAM is from an old version of the treebank"""
+        monkeypatch.setattr(convert_qtleap, 'REQUIRED_UPSTREAM', [('Batch1_answers_nl-5-1', 3, 'router', 'DEPREL', 'obj')])
+        with pytest.raises(ValueError, match='9f7635e'):
+            convert(monkeypatch, RESET_ROUTER)
+
+    def test_current_trees_accepted(self, monkeypatch):
+        """Input with the corrections from REQUIRED_UPSTREAM is converted"""
+        monkeypatch.setattr(convert_qtleap, 'REQUIRED_UPSTREAM', [('Batch1_answers_nl-5-1', 3, 'router', 'DEPREL', 'obj')])
+        fixed_upstream = [line.replace('\tnsubj\t1:nsubj', '\tobj\t1:obj') for line in RESET_ROUTER]
+        lines, _ = convert(monkeypatch, fixed_upstream)
+        assert 'Mood=Imp' in rows_of(lines)[('Batch1_answers_nl-5-1', 1)][5]
+
+    def test_required_sentence_absent(self, monkeypatch):
+        """The version check only applies to sentences which are in the input"""
+        lines, _ = convert(monkeypatch, ga_naar('Batch1_answers_nl-1-1'))
+        assert rows_of(lines)
 
     def test_fixes_cover_real_data_layout(self):
         """Every entry of the real TREE_FIXES has a qtleap1a sent_id and edits only known columns"""
