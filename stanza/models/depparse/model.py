@@ -197,7 +197,13 @@ class EmbeddingParser(BaseParser):
                     feats_emb += self.ufeats_emb[i](ufeats[:, :, i])
                 feats_emb = pack(feats_emb)
 
-                inputs += [pos_emb]
+                if self.args.get('ufeats_embedding_fixed', False):
+                    inputs += [feats_emb]
+                else:
+                    # models trained before ufeats_embedding_fixed existed
+                    # used the pos embedding a second time in place of the
+                    # feats embedding, so they need the same input to work
+                    inputs += [pos_emb]
 
         if self.args['char'] and self.args['char_emb_dim'] > 0:
             if self.args.get('charlm', None):

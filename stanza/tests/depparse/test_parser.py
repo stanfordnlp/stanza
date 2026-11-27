@@ -10,9 +10,11 @@ import pytest
 import torch
 
 from stanza.models.common import pretrain
+from stanza.models.depparse.data import DataLoader
 from stanza.models.depparse.trainer import Trainer
 from stanza.tests import TEST_WORKING_DIR
 from stanza.tests.depparse.parser_training import run_training
+from stanza.utils.conll import CoNLL
 
 pytestmark = [pytest.mark.pipeline, pytest.mark.travis]
 
@@ -82,6 +84,25 @@ class TestParser:
         Simple test of a few 'epochs' of tagger training
         """
         run_training(tmp_path, wordvec_pretrain_file, TRAIN_DATA, DEV_DATA)
+
+    def test_ufeats_embedding(self, tmp_path, wordvec_pretrain_file):
+        """
+        Check that a new model uses the ufeats embedding, and a model without ufeats_embedding_fixed does not
+        """
+        trainer = run_training(tmp_path, wordvec_pretrain_file, TRAIN_DATA, DEV_DATA)
+        assert trainer.args['ufeats_embedding_fixed']
+
+        pt = pretrain.Pretrain(wordvec_pretrain_file)
+        doc = CoNLL.conll2doc(input_str=TRAIN_DATA)
+        batch = DataLoader(doc, 5000, trainer.args, pt, vocab=trainer.vocab, evaluation=True)[0]
+
+        def ufeats_grad():
+            trainer.update(batch)
+            return sum(emb.weight.grad.abs().sum().item() for emb in trainer.model.ufeats_emb if emb.weight.grad is not None)
+
+        assert ufeats_grad() > 0.0
+        trainer.model.args['ufeats_embedding_fixed'] = False
+        assert ufeats_grad() == 0.0
 
     def test_arc_embedding(self, tmp_path, wordvec_pretrain_file):
         """

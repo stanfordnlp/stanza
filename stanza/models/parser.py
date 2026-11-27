@@ -110,6 +110,12 @@ def build_argparse():
     parser.add_argument('--tag_emb_dim', type=int, default=50)
     parser.add_argument('--no_upos', dest='use_upos', action='store_false', default=True, help="Don't use upos tags as part of the tag embedding")
     parser.add_argument('--no_xpos', dest='use_xpos', action='store_false', default=True, help="Don't use xpos tags as part of the tag embedding")
+    # In graph parser experiments, the ufeats embedding made no
+    # measurable difference with a transformer (ru_syntagrus over 4
+    # seeds, plus de_gsd, en_ewt, fi_tdt, it_vit, ta_ttb, zh-hans_gsdsimp)
+    # and was worth about +0.05 LAS on cs_pdtc with no transformer or
+    # charlm (4 seeds).  It's left on since it costs nothing.  The full
+    # results are in the commit message from  git log -S ufeats_embedding_fixed
     parser.add_argument('--no_ufeats', dest='use_ufeats', action='store_false', default=True, help="Don't use ufeats as part of the tag embedding")
     parser.add_argument('--transformed_dim', type=int, default=125)
     parser.add_argument('--num_layers', type=int, default=3)
