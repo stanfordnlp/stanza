@@ -62,6 +62,9 @@ class Trainer(BaseTrainer, ABC):
             # build model from scratch
             self.args = args
             self.vocab = vocab
+            # older models were trained with the pos embedding in place of the ufeats
+            # embedding, and the absence of this flag tells the model to do the same
+            self.args['ufeats_embedding_fixed'] = True
 
             bert_model, bert_tokenizer = load_bert(self.args['bert_model'], enable_gradient_checkpointing=args['enable_gradient_checkpointing'])
             peft_name = None
