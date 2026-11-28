@@ -23,6 +23,27 @@ class TextTooLongError(ValueError):
         self.text = text
 
 
+def get_model_max_length(model, tokenizer):
+    """
+    Return the effective maximum sequence length supported by both model and tokenizer.
+
+    Many HuggingFace tokenizers report an effectively unbounded ``model_max_length``
+    even when the underlying transformer has finite positional embeddings.
+    """
+    max_len = getattr(tokenizer, 'model_max_length', None)
+    config = getattr(model, 'config', None)
+    max_pos = getattr(config, 'max_position_embeddings', None) if config is not None else None
+    if isinstance(max_pos, int) and max_pos > 0:
+        model_type = getattr(config, 'model_type', '') or ''
+        pad_token_id = getattr(config, 'pad_token_id', None)
+        # RoBERTa-family models offset position IDs past pad_token_id
+        if model_type in ('roberta', 'camembert', 'xlm-roberta') and isinstance(pad_token_id, int) and pad_token_id >= 0:
+            max_pos = max_pos - (pad_token_id + 1)
+        if max_len is None or max_len <= 0 or max_len > max_pos:
+            max_len = max_pos
+    return max_len
+
+
 def update_max_length(model_name, tokenizer):
     # see https://github.com/huggingface/transformers/issues/14561
     if model_name in ('hf-internal-testing/tiny-bert',
@@ -87,6 +108,9 @@ def load_bert(model_name, tokenizer_kwargs=None, local_files_only=False, enable_
             raise ImportError("Please install transformers library for BERT support! Try `pip install transformers`.")
         bert_model = AutoModel.from_pretrained(model_name, local_files_only=local_files_only)
         bert_tokenizer = load_tokenizer(model_name, tokenizer_kwargs=tokenizer_kwargs, local_files_only=local_files_only)
+        effective_max = get_model_max_length(bert_model, bert_tokenizer)
+        if effective_max is not None and bert_tokenizer.model_max_length != effective_max:
+            bert_tokenizer.model_max_length = effective_max
         if enable_gradient_checkpointing:
             bert_model.gradient_checkpointing_enable()
             # not all versions will enable input grads
@@ -459,27 +483,28 @@ def build_cloned_features(model, tokenizer, attention_tensor, id_tensor, detach,
       1) cut off some overlap at the end as well
       2) use this on the phobert, bart, and xln versions as well
     """
-    if attention_tensor.shape[1] <= tokenizer.model_max_length:
+    max_length = get_model_max_length(model, tokenizer)
+    if attention_tensor.shape[1] <= max_length:
         features = model(id_tensor, attention_mask=attention_tensor, output_hidden_states=True)
         features = cloned_feature(features.hidden_states, detach, bert_layer_mix)
         return features
 
     slices = []
-    slice_len = max(tokenizer.model_max_length - 20, tokenizer.model_max_length // 2)
-    prefix_len = tokenizer.model_max_length - slice_len
+    slice_len = max(max_length - 20, max_length // 2)
+    prefix_len = max_length - slice_len
     if slice_len < 5:
         raise RuntimeError("Really tiny tokenizer!")
     remaining_attention = attention_tensor
     remaining_ids = id_tensor
     while True:
-        attention_slice = remaining_attention[:, :tokenizer.model_max_length]
-        id_slice = remaining_ids[:, :tokenizer.model_max_length]
+        attention_slice = remaining_attention[:, :max_length]
+        id_slice = remaining_ids[:, :max_length]
         features = model(id_slice, attention_mask=attention_slice, output_hidden_states=True)
         features = cloned_feature(features.hidden_states, detach, bert_layer_mix)
         if len(slices) > 0:
             features = features[:, prefix_len:, :]
         slices.append(features)
-        if remaining_attention.shape[1] <= tokenizer.model_max_length:
+        if remaining_attention.shape[1] <= max_length:
             break
         remaining_attention = remaining_attention[:, slice_len:]
         remaining_ids = remaining_ids[:, slice_len:]

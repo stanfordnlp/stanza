@@ -64,3 +64,46 @@ class TestLoadBert:
         from stanza.models.common.bert_embedding import load_bert
         model, _ = load_bert(BERT_MODEL, enable_gradient_checkpointing=False)
         assert not model.is_gradient_checkpointing
+
+
+class TestMaxLengthHandling:
+    def test_get_model_max_length_clamps_oversized_tokenizer(self):
+        from types import SimpleNamespace
+        from stanza.models.common.bert_embedding import get_model_max_length
+
+        bert_model = SimpleNamespace(config=SimpleNamespace(max_position_embeddings=512, model_type="electra", pad_token_id=0))
+        huge_tokenizer = SimpleNamespace(model_max_length=1000000000000000019884624838656)
+        assert get_model_max_length(bert_model, huge_tokenizer) == 512
+
+        roberta_model = SimpleNamespace(config=SimpleNamespace(max_position_embeddings=514, model_type="roberta", pad_token_id=1))
+        assert get_model_max_length(roberta_model, huge_tokenizer) == 512
+
+        short_tokenizer = SimpleNamespace(model_max_length=256)
+        assert get_model_max_length(bert_model, short_tokenizer) == 256
+
+    def test_build_cloned_features_chunks_when_tokenizer_max_length_unbounded(self):
+        from types import SimpleNamespace
+        from stanza.models.common.bert_embedding import build_cloned_features
+
+        class BoundedDummyModel(torch.nn.Module):
+            def __init__(self, max_pos=64, hidden_size=8):
+                super().__init__()
+                self.config = SimpleNamespace(max_position_embeddings=max_pos, model_type="electra", pad_token_id=0)
+                self.max_pos = max_pos
+                self.hidden_size = hidden_size
+
+            def forward(self, input_ids, attention_mask=None, output_hidden_states=True):
+                if input_ids.shape[1] > self.max_pos:
+                    raise IndexError(f"Sequence length {input_ids.shape[1]} exceeds max_position_embeddings {self.max_pos}")
+                bsz, seq_len = input_ids.shape
+                hidden = [torch.ones(bsz, seq_len, self.hidden_size) for _ in range(4)]
+                return SimpleNamespace(hidden_states=hidden)
+
+        model = BoundedDummyModel(max_pos=64, hidden_size=8)
+        tokenizer = SimpleNamespace(model_max_length=1000000000000000019884624838656)
+        seq_len = 150
+        attention_tensor = torch.ones((2, seq_len), dtype=torch.long)
+        id_tensor = torch.arange(seq_len).unsqueeze(0).expand(2, seq_len)
+
+        out = build_cloned_features(model, tokenizer, attention_tensor, id_tensor, detach=True, bert_layer_mix=None, device="cpu")
+        assert out.shape == (2, seq_len, 8)
