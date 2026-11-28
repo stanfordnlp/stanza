@@ -923,13 +923,22 @@ def parse_args(args=None):
     if args.stage1_bert_learning_rate is None:
         args.stage1_bert_learning_rate = args.bert_learning_rate
 
+    # --use_peft with nothing to finetune would build a LoRA adapter
+    # and then never train it.  An explicit --no_stage1_bert_finetune
+    # is respected, though
+    if args.mode == 'train' and args.use_peft and not args.bert_finetune and args.stage1_bert_finetune is None:
+        if args.multistage:
+            # finetuning during the first stage only is enough
+            logger.info("--use_peft set with --multistage.  setting --stage1_bert_finetune as well")
+            args.stage1_bert_finetune = True
+        else:
+            logger.info("--use_peft set.  setting --bert_finetune as well")
+            args.bert_finetune = True
+
     if args.optim is None and args.mode == 'train':
         if not args.multistage:
             # this seemed to work the best when not doing multistage
             args.optim = "adadelta"
-            if args.use_peft and not args.bert_finetune:
-                logger.info("--use_peft set.  setting --bert_finetune as well")
-                args.bert_finetune = True
         elif args.bert_finetune or args.stage1_bert_finetune:
             logger.info("Multistage training is set, optimizer is not chosen, and bert finetuning is active.  Will use AdamW as the second stage optimizer.")
             args.optim = "adamw"
