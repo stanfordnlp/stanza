@@ -613,3 +613,22 @@ def test_parse_tagged_words(pretrain_file):
     for word, pt in zip(sentence, pts):
         assert pt.children[0].label == word[0]
         assert pt.label == word[1]
+
+def test_no_legal_transitions(pretrain_file, monkeypatch):
+    """
+    If no transition is legal, predict and weighted_choice return None for that state
+    """
+    model = build_model(pretrain_file, '--pattn_num_layers', '0', '--lattn_d_proj', '0')
+    model.eval()
+    states = test_parse_transitions.build_initial_state(model, 2)
+    for transition_type in (parse_transitions.Shift, parse_transitions.OpenConstituent, parse_transitions.CloseConstituent):
+        monkeypatch.setattr(transition_type, "is_legal", lambda self, state, model: False)
+
+    _, pred_trans, scores = model.predict(states)
+    assert pred_trans == [None, None]
+    assert scores.shape == (2,)
+    assert torch.all(torch.isinf(scores))
+
+    _, pred_trans, scores = model.weighted_choice(states)
+    assert pred_trans == [None, None]
+    assert scores.shape == (2,)
