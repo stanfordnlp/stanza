@@ -272,3 +272,33 @@ class TestNoTransformerFoundationCache:
         )
         assert model.is_gradient_checkpointing
 
+
+class TestFoundationCachePickle:
+    def test_foundation_cache_pickle_roundtrip(self):
+        import pickle
+        from stanza.models.common.foundation_cache import (
+            FoundationCache, NoTransformerFoundationCache
+        )
+        cache = FoundationCache(local_files_only=True)
+        cache.pretrains["dummy"] = "cached_pretrain"
+        restored = pickle.loads(pickle.dumps(cache))
+        assert restored.local_files_only is True
+        assert restored.pretrains == {"dummy": "cached_pretrain"}
+        assert restored.load_pretrain("dummy") == "cached_pretrain"
+
+        no_cache = NoTransformerFoundationCache(cache)
+        restored_no_cache = pickle.loads(pickle.dumps(no_cache))
+        assert restored_no_cache.load_pretrain("dummy") == "cached_pretrain"
+
+    def test_pipeline_with_foundation_cache_picklable(self):
+        import pickle
+        from stanza.pipeline.core import Pipeline
+        pipe = Pipeline.__new__(Pipeline)
+        pipe.foundation_cache = FoundationCache()
+        pipe.processors = {}
+        pipe.lang = "en"
+        restored = pickle.loads(pickle.dumps(pipe))
+        assert restored.lang == "en"
+        with restored.foundation_cache.lock:
+            assert restored.foundation_cache.bert == {}
+

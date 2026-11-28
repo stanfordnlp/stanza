@@ -72,6 +72,15 @@ class FoundationCache:
             self.lock = other.lock
         self.local_files_only=local_files_only
 
+    def __getstate__(self):
+        state = self.__dict__.copy()
+        state.pop('lock', None)
+        return state
+
+    def __setstate__(self, state):
+        self.__dict__.update(state)
+        self.lock = threading.Lock()
+
     def load_bert(self, transformer_name, local_files_only=None, enable_gradient_checkpointing=False):
         m, t, _ = self.load_bert_with_peft(transformer_name, None, local_files_only=local_files_only, enable_gradient_checkpointing=enable_gradient_checkpointing)
         return m, t
