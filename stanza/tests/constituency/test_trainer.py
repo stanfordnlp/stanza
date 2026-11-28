@@ -644,6 +644,23 @@ class TestTrainer:
         args = ['--bert_model', transformer_name, '--bert_finetune', '--optim', 'adamw', '--use_peft']
         args, trained_model = self.run_train_test(wordvec_pretrain_file, str(tmp_path), extra_args=args)
 
+    def test_watch_regex(self, wordvec_pretrain_file):
+        """
+        Test that --watch_regex runs during training
+        """
+        with tempfile.TemporaryDirectory(dir=TEST_WORKING_DIR) as tmpdirname:
+            args = ['--watch_regex', 'output_layers']
+            self.run_train_test(wordvec_pretrain_file, tmpdirname, num_epochs=2, extra_args=args)
+
+    def test_run_dev_set_empty(self, wordvec_pretrain_file):
+        """
+        An empty dev set should still return three values
+        """
+        tr = build_trainer(wordvec_pretrain_file)
+        args = {'eval_file': 'empty', 'eval_batch_size': 10, 'num_generate': 0, 'mode': 'train'}
+        f1, kbest_f1, tree_f1 = parser_training.run_dev_set(tr.model, [], [], args)
+        assert f1 == 0.0
+
     def test_peft_no_multistage(self, wordvec_pretrain_file):
         """
         Building a peft model without --multistage should finetune the transformer from the start

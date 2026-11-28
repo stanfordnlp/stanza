@@ -357,6 +357,14 @@ def test_transition_stack(pretrain_file):
                         '--transition_stack', 'lstm')
     run_forward_checks(model)
 
+    # the transition_hidden_size is not divisible by the number of heads,
+    # so the model should increase the transition_hidden_size to fit
+    model = build_model(pretrain_file,
+                        '--pattn_num_layers', '0', '--lattn_d_proj', '0',
+                        '--transition_stack', 'attn', '--transition_heads', '3', '--transition_hidden_size', '20')
+    assert model.transition_hidden_size == 21
+    run_forward_checks(model)
+
 def test_constituent_stack(pretrain_file):
     """
     Test different constituent stack types: lstm & attention
@@ -374,6 +382,14 @@ def test_constituent_stack(pretrain_file):
     model = build_model(pretrain_file,
                         '--pattn_num_layers', '0', '--lattn_d_proj', '0',
                         '--constituent_stack', 'lstm')
+    run_forward_checks(model)
+
+    # the hidden_size is not divisible by the number of heads,
+    # so the model should increase the hidden_size to fit
+    model = build_model(pretrain_file,
+                        '--pattn_num_layers', '0', '--lattn_d_proj', '0',
+                        '--constituent_stack', 'attn', '--constituent_heads', '6')
+    assert model.hidden_size == 132
     run_forward_checks(model)
 
 def test_different_transition_sizes(pretrain_file):

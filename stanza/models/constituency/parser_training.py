@@ -701,7 +701,7 @@ def train_model_one_batch(epoch, batch_idx, model, training_batch, transition_te
         matched = False
         tlogger.info("Watching %s   ... epoch %d batch %d", args['watch_regex'], epoch, batch_idx)
         watch_regex = re.compile(args['watch_regex'])
-        for n, p in trainer.model.named_parameters():
+        for n, p in model.named_parameters():
             if watch_regex.search(n):
                 matched = True
                 if p.requires_grad and p.grad is not None:
@@ -792,7 +792,7 @@ def run_dev_set(model, retagged_trees, original_trees, args, evaluator=None, ana
                     fout.write("\n")
 
     if len(full_results) == 0:
-        return 0.0, 0.0
+        return 0.0, None, None
     if evaluator is None:
         if num_generate > 0:
             kbest = max(len(fr.predictions) for fr in full_results)
