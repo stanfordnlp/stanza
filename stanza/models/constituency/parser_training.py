@@ -348,7 +348,9 @@ def update_bert_learning_rate(args, optimizer, epochs_trained):
                 param_group['lr'] = 0.0
             elif args['bert_finetune_end_epoch'] is not None and epochs_trained >= args['bert_finetune_end_epoch']:
                 param_group['lr'] = 0.0
-            elif args['multistage'] and epochs_trained < args['epochs'] // 2:
+            elif args['multistage'] and epochs_trained <= args['epochs'] // 2:
+                # the optimizer switches at the end of epoch epochs // 2,
+                # so that epoch is still trained with the stage 1 optimizer
                 param_group['lr'] = base_param_group['lr'] * args['stage1_bert_learning_rate']
             else:
                 param_group['lr'] = base_param_group['lr'] * args['bert_learning_rate']

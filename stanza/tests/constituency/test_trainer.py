@@ -673,3 +673,24 @@ class TestTrainer:
                     assert all(torch.allclose(trainer_prev.model.bert_model.get_parameter(name).cpu(),
                                               trainer_next.model.bert_model.get_parameter(name).cpu())
                                for name in lora_names)
+
+def test_update_bert_learning_rate():
+    """
+    The last epoch before the multistage switch still uses the stage 1 transformer learning rate
+    """
+    base = nn.Parameter(torch.zeros(2))
+    bert = nn.Parameter(torch.zeros(2))
+    optimizer = optim.Adadelta([{'param_group_name': 'base', 'params': [base]},
+                                {'param_group_name': 'bert', 'params': [bert], 'lr': 0.5}], lr=1.0)
+    args = {'bert_finetune_begin_epoch': None, 'bert_finetune_end_epoch': None, 'multistage': True, 'epochs': 4,
+            'stage1_bert_learning_rate': 0.5, 'bert_learning_rate': 0.01}
+    for epoch in (1, 2):
+        assert parser_training.update_bert_learning_rate(args, optimizer, epoch)
+        assert optimizer.param_groups[1]['lr'] == 0.5
+    assert parser_training.update_bert_learning_rate(args, optimizer, 3)
+    assert optimizer.param_groups[1]['lr'] == 0.01
+
+    # when the transformer isn't being trained, the return value says so
+    args['bert_finetune_end_epoch'] = 4
+    assert not parser_training.update_bert_learning_rate(args, optimizer, 4)
+    assert optimizer.param_groups[1]['lr'] == 0.0
