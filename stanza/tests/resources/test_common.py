@@ -439,3 +439,41 @@ def test_download_default_wrong_md5(tmp_path):
     with patch("stanza.resources.common.download_file", side_effect=fake_download_file):
         with pytest.raises(ValueError):
             common.download("en", model_dir=str(model_dir), download_json=False, verbose=False)
+
+
+def test_resolve_ssl_verify(monkeypatch):
+    monkeypatch.delenv("STANZA_SSL_VERIFY", raising=False)
+    assert common.resolve_ssl_verify() is True
+    assert common.resolve_ssl_verify(False) is False
+    assert common.resolve_ssl_verify("/path/to/ca.pem") == "/path/to/ca.pem"
+
+    monkeypatch.setenv("STANZA_SSL_VERIFY", "false")
+    assert common.resolve_ssl_verify() is False
+    assert common.resolve_ssl_verify(True) is True
+
+    monkeypatch.setenv("STANZA_SSL_VERIFY", "/etc/ssl/custom.pem")
+    assert common.resolve_ssl_verify() == "/etc/ssl/custom.pem"
+
+
+def test_download_file_ssl_verify_false_bypasses_hf_hub(tmp_path):
+    with patch("stanza.resources.common.requests.get", return_value=FakeResponse()) as mock_get:
+        with patch("stanza.resources.common.huggingface_hub.hf_hub_download") as mock_hf:
+            dest = str(tmp_path / "fake_model.pt")
+            status = common.download_file(HF_URL, dest, proxies=None, ssl_verify=False)
+            assert status == 200
+            mock_hf.assert_not_called()
+            mock_get.assert_called_once_with(HF_URL, stream=True, proxies=None, verify=False)
+            assert common.get_md5(dest) == FILE_CONTENT_MD5
+
+
+def test_download_propagates_ssl_verify(tmp_path):
+    model_dir = tmp_path / "models"
+    model_dir.mkdir()
+    _write_default_resources(str(model_dir), FILE_CONTENT_MD5)
+    fake_zip = _zip_bytes(tmp_path, "default.zip", b"model bytes")
+    _write_default_resources(str(model_dir), hashlib.md5(fake_zip).hexdigest())
+
+    with patch("stanza.resources.common.requests.get", return_value=FakeResponse(content=fake_zip)) as mock_get:
+        common.download("en", model_dir=str(model_dir), download_json=False, verbose=False, ssl_verify=False)
+        mock_get.assert_called_once()
+        assert mock_get.call_args.kwargs["verify"] is False

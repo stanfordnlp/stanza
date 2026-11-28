@@ -144,16 +144,39 @@ def _parse_hf_url(url):
         return None
     return m.group('repo_id'), m.group('revision'), m.group('filename')
 
-def download_file(url, path, proxies, raise_for_status=False):
+def resolve_ssl_verify(ssl_verify=None):
+    """
+    Resolve SSL verification setting (True, False, or path to CA bundle).
+
+    If ``ssl_verify`` is explicitly passed (not None), return it as-is.
+    Otherwise, check the ``STANZA_SSL_VERIFY`` environment variable and
+    default to True when unset or empty.
+    """
+    if ssl_verify is not None:
+        return ssl_verify
+    env_val = os.getenv('STANZA_SSL_VERIFY', '').strip()
+    if not env_val:
+        return True
+    lowered = env_val.lower()
+    if lowered in ('false', '0', 'no'):
+        return False
+    if lowered in ('true', '1', 'yes'):
+        return True
+    return env_val
+
+def download_file(url, path, proxies, raise_for_status=False, ssl_verify=None):
     """
     Download a URL into a file as specified by `path`.
 
-    For HuggingFace Hub URLs (when no proxy is configured), routes through
-    huggingface_hub so that Xet, retries, and auth are handled correctly.
-    Falls back to raw requests for non-HF URLs or when proxies are in use.
+    For HuggingFace Hub URLs (when no proxy is configured and SSL verification
+    is enabled), routes through huggingface_hub so that Xet, retries, and auth
+    are handled correctly.
+    Falls back to raw requests for non-HF URLs, when proxies are in use, or
+    when SSL verification is customized/disabled.
     """
+    verify = resolve_ssl_verify(ssl_verify)
     hf_parts = _parse_hf_url(url)
-    if hf_parts is not None and not proxies:
+    if hf_parts is not None and not proxies and verify is True:
         repo_id, revision, filename = hf_parts
         # TODO: here we could use local_dir, but the local layout
         #   en/constituency/ptb3-revised_electra-large.pt
@@ -174,7 +197,7 @@ def download_file(url, path, proxies, raise_for_status=False):
         return 200
 
     verbose = logger.level in [0, 10, 20]
-    r = requests.get(url, stream=True, proxies=proxies)
+    r = requests.get(url, stream=True, proxies=proxies, verify=verify)
     if raise_for_status:
         r.raise_for_status()
     with open(path, 'wb') as f:
@@ -192,7 +215,7 @@ def download_file(url, path, proxies, raise_for_status=False):
                     pbar.update(len(chunk))
     return r.status_code
 
-def request_file(url, path, proxies=None, md5=None, raise_for_status=False, log_info=True, alternate_md5=None):
+def request_file(url, path, proxies=None, md5=None, raise_for_status=False, log_info=True, alternate_md5=None, ssl_verify=None):
     """
     A complete wrapper over download_file() that also make sure the directory of
     `path` exists, and that a file matching the md5 value does not exist.
@@ -212,9 +235,12 @@ def request_file(url, path, proxies=None, md5=None, raise_for_status=False, log_
     # running at the same time don't clobber each other
     # with partially downloaded files
     # This was especially common with resources.json
+    download_kwargs = {}
+    if ssl_verify is not None:
+        download_kwargs["ssl_verify"] = ssl_verify
     with tempfile.TemporaryDirectory(dir=basedir) as temp:
         temppath = os.path.join(temp, os.path.split(path)[-1])
-        download_file(url, temppath, proxies, raise_for_status)
+        download_file(url, temppath, proxies, raise_for_status, **download_kwargs)
         os.replace(temppath, path)
     assert_file_exists(path, md5, alternate_md5)
     if log_info:
@@ -535,7 +561,8 @@ def download_resources_json(model_dir=DEFAULT_MODEL_DIR,
                             resources_branch=None,
                             resources_version=DEFAULT_RESOURCES_VERSION,
                             resources_filepath=None,
-                            proxies=None):
+                            proxies=None,
+                            ssl_verify=None):
     """
     Downloads resources.json to obtain latest packages.
     """
@@ -553,7 +580,8 @@ def download_resources_json(model_dir=DEFAULT_MODEL_DIR,
         resources_url,
         resources_filepath,
         proxies,
-        raise_for_status=True
+        raise_for_status=True,
+        ssl_verify=ssl_verify
     )
 
 
@@ -587,11 +615,12 @@ def list_available_languages(model_dir=DEFAULT_MODEL_DIR,
                              resources_url=DEFAULT_RESOURCES_URL,
                              resources_branch=None,
                              resources_version=DEFAULT_RESOURCES_VERSION,
-                             proxies=None):
+                             proxies=None,
+                             ssl_verify=None):
     """
     List the non-alias languages in the resources file
     """
-    download_resources_json(model_dir, resources_url, resources_branch, resources_version, resources_filepath=None, proxies=proxies)
+    download_resources_json(model_dir, resources_url, resources_branch, resources_version, resources_filepath=None, proxies=proxies, ssl_verify=ssl_verify)
     resources = load_resources_json(model_dir)
     # isinstance(str) is because of fields such as "url"
     # 'alias' is because we want to skip German, alias of de, for example
@@ -613,7 +642,8 @@ def download_models(download_list,
                     resources_version=DEFAULT_RESOURCES_VERSION,
                     model_url=DEFAULT_MODEL_URL,
                     proxies=None,
-                    log_info=True):
+                    log_info=True,
+                    ssl_verify=None):
     lang_name = resources.get(lang, {}).get('lang_name', lang)
     download_table = make_table(['Processor', 'Package'], download_list)
     if log_info:
@@ -636,7 +666,8 @@ def download_models(download_list,
                 proxies,
                 md5=resources[lang][key][value]['md5'],
                 log_info=log_info,
-                alternate_md5=resources[lang][key][value].get('alternate_md5', None)
+                alternate_md5=resources[lang][key][value].get('alternate_md5', None),
+                ssl_verify=ssl_verify
             )
         except KeyError as e:
             raise ValueError(
@@ -657,7 +688,8 @@ def download(
         resources_version=DEFAULT_RESOURCES_VERSION,
         model_url=DEFAULT_MODEL_URL,
         proxies=None,
-        download_json=True
+        download_json=True,
+        ssl_verify=None
     ):
 
     # Temporarily adjust the log level for the duration of the download,
@@ -673,7 +705,7 @@ def download(
         if download_json or not os.path.exists(os.path.join(model_dir, 'resources.json')):
             if not download_json:
                 logger.warning("Asked to skip downloading resources.json, but the file does not exist.  Downloading anyway")
-            download_resources_json(model_dir, resources_url, resources_branch, resources_version, resources_filepath=None, proxies=proxies)
+            download_resources_json(model_dir, resources_url, resources_branch, resources_version, resources_filepath=None, proxies=proxies, ssl_verify=ssl_verify)
 
         resources = load_resources_json(model_dir)
         if lang not in resources:
@@ -703,6 +735,7 @@ def download(
                 proxies,
                 md5=resources[lang]['default_md5'],
                 alternate_md5=resources[lang].get('alternate_default_md5', None),
+                ssl_verify=ssl_verify
             )
             unzip(os.path.join(model_dir, lang), 'default.zip')
             download_list = [['zip', 'default.zip']]
@@ -718,6 +751,7 @@ def download(
                             resources_version=resources_version,
                             model_url=model_url,
                             proxies=proxies,
-                            log_info=True)
+                            log_info=True,
+                            ssl_verify=ssl_verify)
         logger.info(f'Finished downloading models and saved to {model_dir}')
         return download_list

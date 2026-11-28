@@ -193,6 +193,7 @@ class Pipeline:
                  foundation_cache=None,
                  device=None,
                  allow_unknown_language=False,
+                 ssl_verify=None,
                  **kwargs):
         self.lang, self.dir, self.kwargs = lang, dir, kwargs
         if model_dir is not None and dir == DEFAULT_MODEL_DIR:
@@ -209,7 +210,8 @@ class Pipeline:
                                         resources_branch=resources_branch,
                                         resources_version=resources_version,
                                         resources_filepath=resources_filepath,
-                                        proxies=proxies)
+                                        proxies=proxies,
+                                        ssl_verify=ssl_verify)
 
             # processors can use this to save on the effort of loading
             # large sub-models, such as pretrained embeddings, bert, etc
@@ -254,7 +256,8 @@ class Pipeline:
                                     model_dir=self.dir,
                                     resources_version=resources_version,
                                     proxies=proxies,
-                                    log_info=False)
+                                    log_info=False,
+                                    ssl_verify=ssl_verify)
             elif allow_unknown_language:
                 self.load_list = [(proc, [ModelSpecification(processor=proc, package='default', dependencies=None)])
                                   for proc in list(processors.keys())]

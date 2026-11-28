@@ -12,7 +12,7 @@ import huggingface_hub.constants
 import requests
 from packaging import version as pkg_version
 
-from stanza.resources.common import USER_CACHE_DIR, request_file, unzip, get_root_from_zipfile, logging_level_context, _parse_hf_url
+from stanza.resources.common import USER_CACHE_DIR, request_file, resolve_ssl_verify, unzip, get_root_from_zipfile, logging_level_context, _parse_hf_url
 
 logger = logging.getLogger('stanza')
 
@@ -41,17 +41,19 @@ CORENLP_JAR_RE = re.compile(r"stanford-corenlp-(\d+(?:\.\d+)+)\.jar")
 CORENLP_ZIP_ROOT_RE = re.compile(r"stanford-corenlp-(\d+(?:\.\d+)+)")
 
 
-def hf_repo_refs(repo_id, proxies=None):
+def hf_repo_refs(repo_id, proxies=None, ssl_verify=None):
     """
     Return ({branch: commit}, {tag: commit}) for a HuggingFace model repo
 
-    Without proxies this goes through huggingface_hub, which respects
-    HF_ENDPOINT and the other HF settings.  With a requests-style
-    proxies dict it queries the same API endpoint through requests.
+    Without proxies and with default SSL verification this goes through
+    huggingface_hub, which respects HF_ENDPOINT and the other HF settings.
+    With a requests-style proxies dict or custom ssl_verify it queries the
+    same API endpoint through requests.
     """
-    if proxies:
+    verify = resolve_ssl_verify(ssl_verify)
+    if proxies or verify is not True:
         endpoint = os.getenv("HF_ENDPOINT", "https://huggingface.co").rstrip("/")
-        response = requests.get(f"{endpoint}/api/models/{repo_id}/refs", proxies=proxies, timeout=60)
+        response = requests.get(f"{endpoint}/api/models/{repo_id}/refs", proxies=proxies, verify=verify, timeout=60)
         response.raise_for_status()
         data = response.json()
         branches = {ref["name"]: ref["targetCommit"] for ref in data["branches"]}
@@ -100,7 +102,7 @@ def release_tags(tags):
     return releases
 
 
-def resolve_corenlp_version(url, requested, proxies=None):
+def resolve_corenlp_version(url, requested, proxies=None, ssl_verify=None):
     """
     Decide which revision of a CoreNLP download to fetch
 
@@ -118,10 +120,11 @@ def resolve_corenlp_version(url, requested, proxies=None):
     if requested is not None and requested != 'main':
         return requested, 'v' + requested, requested
 
+    verify = resolve_ssl_verify(ssl_verify)
     hf_parts = _parse_hf_url(url.format(tag='main', version='main'))
     # With HF_HUB_OFFLINE set, huggingface_hub can only serve revisions
     # already in its cache, so the newest release is the newest one there
-    if hf_parts is not None and not proxies and huggingface_hub.constants.HF_HUB_OFFLINE:
+    if hf_parts is not None and not proxies and verify is True and huggingface_hub.constants.HF_HUB_OFFLINE:
         if requested == 'main':
             return 'main', 'main', 'main (offline)'
         repo_id = hf_parts[0]
@@ -140,7 +143,7 @@ def resolve_corenlp_version(url, requested, proxies=None):
                              "as it is not a HuggingFace URL.  Please give a version explicitly")
         repo_id = hf_parts[0]
         try:
-            _, tags = hf_repo_refs(repo_id, proxies)
+            _, tags = hf_repo_refs(repo_id, proxies, ssl_verify=ssl_verify)
         except (KeyboardInterrupt, SystemExit):
             raise
         except Exception as e:
@@ -158,7 +161,7 @@ def resolve_corenlp_version(url, requested, proxies=None):
         return 'main', 'main', 'main'
     repo_id = hf_parts[0]
     try:
-        branches, tags = hf_repo_refs(repo_id, proxies)
+        branches, tags = hf_repo_refs(repo_id, proxies, ssl_verify=ssl_verify)
     except (KeyboardInterrupt, SystemExit):
         raise
     except Exception as e:
@@ -191,7 +194,7 @@ def installed_corenlp_version(dir):
     return None
 
 
-def download_corenlp_models(model, version=None, dir=DEFAULT_CORENLP_DIR, url=DEFAULT_CORENLP_MODEL_URL, logging_level='INFO', proxies=None, force=True):
+def download_corenlp_models(model, version=None, dir=DEFAULT_CORENLP_DIR, url=DEFAULT_CORENLP_MODEL_URL, logging_level='INFO', proxies=None, force=True, ssl_verify=None):
     """
     A automatic way to download the CoreNLP models.
 
@@ -224,7 +227,7 @@ def download_corenlp_models(model, version=None, dir=DEFAULT_CORENLP_DIR, url=DE
         if version is not None:
             logger.info(f"Using {model} models version {version} to match the CoreNLP installed in {dir}")
     url_for_model = url.replace('{model}', model)
-    version, tag, description = resolve_corenlp_version(url_for_model, version, proxies)
+    version, tag, description = resolve_corenlp_version(url_for_model, version, proxies, ssl_verify=ssl_verify)
 
     logger.info(f"Downloading {model} models {description} into directory {dir}")
     # for example:
@@ -242,7 +245,8 @@ def download_corenlp_models(model, version=None, dir=DEFAULT_CORENLP_DIR, url=DE
         request_file(
             download_url,
             model_path,
-            proxies
+            proxies,
+            ssl_verify=ssl_verify
         )
     except (KeyboardInterrupt, SystemExit):
         raise
@@ -253,7 +257,7 @@ def download_corenlp_models(model, version=None, dir=DEFAULT_CORENLP_DIR, url=DE
         ) from e
 
 
-def install_corenlp(dir=DEFAULT_CORENLP_DIR, url=DEFAULT_CORENLP_URL, logging_level=None, proxies=None, version=None):
+def install_corenlp(dir=DEFAULT_CORENLP_DIR, url=DEFAULT_CORENLP_URL, logging_level=None, proxies=None, version=None, ssl_verify=None):
     """
     A fully automatic way to install and setting up the CoreNLP library 
     to use the client functionality.
@@ -279,13 +283,13 @@ def install_corenlp(dir=DEFAULT_CORENLP_DIR, url=DEFAULT_CORENLP_URL, logging_le
                 f"Please install CoreNLP to a new directory.")
             return
 
-        version, tag, description = resolve_corenlp_version(url, version, proxies)
+        version, tag, description = resolve_corenlp_version(url, version, proxies, ssl_verify=ssl_verify)
         logger.info(f"Installing CoreNLP {description} into {dir}")
         # First download the URL package
         logger.debug(f"Download to destination file: {os.path.join(dir, 'corenlp.zip')}")
         url = url.format(version=version, tag=tag)
         try:
-            request_file(url, os.path.join(dir, 'corenlp.zip'), proxies)
+            request_file(url, os.path.join(dir, 'corenlp.zip'), proxies, ssl_verify=ssl_verify)
 
         except (KeyboardInterrupt, SystemExit):
             raise
