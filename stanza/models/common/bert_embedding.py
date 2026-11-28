@@ -149,6 +149,18 @@ def needs_length_filter(model_name):
         return True
     return False
 
+def run_transformer(model, detach, *args, **kwargs):
+    """
+    Call the transformer, with no gradients tracked if detach is set
+
+    Callers apply the bert_layer_mix to the result outside of this call,
+    so the mix still gets trained when the transformer itself is not.
+    """
+    if detach:
+        with torch.no_grad():
+            return model(*args, **kwargs)
+    return model(*args, **kwargs)
+
 def cloned_feature(feature, detach=True, bert_layer_mix=None):
     """
     Clone & detach the feature, averaging the last N layers (or averaging -2,-3,-4 if not specified)
@@ -197,13 +209,8 @@ def extract_bart_word_embeddings(model_name, tokenizer, model, data, device, kee
         input_ids = input_ids[start_sentence:end_sentence]
         attention_mask = attention_mask[start_sentence:end_sentence]
 
-        if detach:
-            with torch.no_grad():
-                features = model(input_ids, attention_mask=attention_mask, output_hidden_states=True)
-                features = cloned_feature(features.decoder_hidden_states, detach, bert_layer_mix)
-        else:
-            features = model(input_ids, attention_mask=attention_mask, output_hidden_states=True)
-            features = cloned_feature(features.decoder_hidden_states, detach, bert_layer_mix)
+        features = run_transformer(model, detach, input_ids, attention_mask=attention_mask, output_hidden_states=True)
+        features = cloned_feature(features.decoder_hidden_states, detach, bert_layer_mix)
 
         for feature, sentence in zip(features, data):
             # +2 for the endpoints
@@ -262,13 +269,10 @@ def extract_phobert_embeddings(model_name, tokenizer, model, data, device, keep_
         for sent_idx, sent in enumerate(tokenized_sents[start_sentence:end_sentence]):
             attention_mask[sent_idx, :len(sent)] = 1
         if detach:
-            with torch.no_grad():
-                # TODO: is the clone().detach() necessary?
-                feature = model(padded_input.clone().detach().to(device), attention_mask=attention_mask, output_hidden_states=True)
-                features += cloned_feature(feature.hidden_states, detach, bert_layer_mix)
-        else:
-            feature = model(padded_input.to(device), attention_mask=attention_mask, output_hidden_states=True)
-            features += cloned_feature(feature.hidden_states, detach, bert_layer_mix)
+            # TODO: is the clone().detach() necessary?
+            padded_input = padded_input.clone().detach()
+        feature = run_transformer(model, detach, padded_input.to(device), attention_mask=attention_mask, output_hidden_states=True)
+        features += cloned_feature(feature.hidden_states, detach, bert_layer_mix)
 
     assert len(features)==size
     assert len(features)==len(processed)
@@ -357,11 +361,7 @@ def extract_llama_embeddings(model_name, tokenizer, model, data, device, keep_en
                 id_row.extend([0] * (max_id_len - len(id_row)))
         id_tensor = torch.tensor(id_rows, device=device)
 
-        if detach:
-            with torch.no_grad():
-                features += build_cloned_features(model, tokenizer, attention_tensor, id_tensor, detach, bert_layer_mix, device)
-        else:
-            features += build_cloned_features(model, tokenizer, attention_tensor, id_tensor, detach, bert_layer_mix, device)
+        features += build_cloned_features(model, tokenizer, attention_tensor, id_tensor, detach, bert_layer_mix, device)
 
     processed = []
     #process the output
@@ -418,21 +418,12 @@ def extract_xlnet_embeddings(model_name, tokenizer, model, data, device, keep_en
             attention_mask[idx, :len(input_row)] = 1
             if len(input_row) < max_len:
                 input_row.extend([tokenizer.pad_token_id] * (max_len - len(input_row)))
-        if detach:
-            with torch.no_grad():
-                id_tensor = torch.tensor(input_ids, device=device)
-                feature = model(id_tensor, attention_mask=attention_mask, output_hidden_states=True)
-                # feature[2] is the same for bert, but it didn't work for
-                # older versions of transformers for xlnet
-                # feature = feature[2]
-                features += cloned_feature(feature.hidden_states, detach, bert_layer_mix)
-        else:
-            id_tensor = torch.tensor(input_ids, device=device)
-            feature = model(id_tensor, attention_mask=attention_mask, output_hidden_states=True)
-            # feature[2] is the same for bert, but it didn't work for
-            # older versions of transformers for xlnet
-            # feature = feature[2]
-            features += cloned_feature(feature.hidden_states, detach, bert_layer_mix)
+        id_tensor = torch.tensor(input_ids, device=device)
+        feature = run_transformer(model, detach, id_tensor, attention_mask=attention_mask, output_hidden_states=True)
+        # feature[2] is the same for bert, but it didn't work for
+        # older versions of transformers for xlnet
+        # feature = feature[2]
+        features += cloned_feature(feature.hidden_states, detach, bert_layer_mix)
 
     processed = []
     #process the output
@@ -460,7 +451,7 @@ def build_cloned_features(model, tokenizer, attention_tensor, id_tensor, detach,
       2) use this on the phobert, bart, and xln versions as well
     """
     if attention_tensor.shape[1] <= tokenizer.model_max_length:
-        features = model(id_tensor, attention_mask=attention_tensor, output_hidden_states=True)
+        features = run_transformer(model, detach, id_tensor, attention_mask=attention_tensor, output_hidden_states=True)
         features = cloned_feature(features.hidden_states, detach, bert_layer_mix)
         return features
 
@@ -474,7 +465,7 @@ def build_cloned_features(model, tokenizer, attention_tensor, id_tensor, detach,
     while True:
         attention_slice = remaining_attention[:, :tokenizer.model_max_length]
         id_slice = remaining_ids[:, :tokenizer.model_max_length]
-        features = model(id_slice, attention_mask=attention_slice, output_hidden_states=True)
+        features = run_transformer(model, detach, id_slice, attention_mask=attention_slice, output_hidden_states=True)
         features = cloned_feature(features.hidden_states, detach, bert_layer_mix)
         if len(slices) > 0:
             features = features[:, prefix_len:, :]
@@ -544,11 +535,7 @@ def extract_base_embeddings(model_name, tokenizer, model, data, device, keep_end
     for i in range(int(math.ceil(len(data)/128))):
         attention_tensor = torch.tensor(tokenized['attention_mask'][128*i:128*i+128], device=device)
         id_tensor = torch.tensor(tokenized['input_ids'][128*i:128*i+128], device=device)
-        if detach:
-            with torch.no_grad():
-                features += build_cloned_features(model, tokenizer, attention_tensor, id_tensor, detach, bert_layer_mix, device)
-        else:
-            features += build_cloned_features(model, tokenizer, attention_tensor, id_tensor, detach, bert_layer_mix, device)
+        features += build_cloned_features(model, tokenizer, attention_tensor, id_tensor, detach, bert_layer_mix, device)
 
     processed = []
     #process the output
