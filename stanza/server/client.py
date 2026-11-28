@@ -55,6 +55,86 @@ def is_corenlp_lang(props_str):
 # Validate CoreNLP properties
 CORENLP_OUTPUT_VALS = ["conll", "conllu", "json", "serialized", "text", "xml", "inlinexml"]
 
+# Standard prerequisite annotators in Stanford CoreNLP
+CORENLP_ANNOTATOR_REQUIREMENTS = {
+    "ssplit": ("tokenize",),
+    "cleanxml": ("tokenize",),
+    "pos": ("tokenize", "ssplit"),
+    "lemma": ("tokenize", "ssplit", "pos"),
+    "ner": ("tokenize", "ssplit", "pos", "lemma"),
+    "regexner": ("tokenize", "ssplit"),
+    "tokensregex": ("tokenize", "ssplit"),
+    "entitymentions": ("tokenize", "ssplit", "pos", "lemma", "ner"),
+    "parse": ("tokenize", "ssplit"),
+    "depparse": ("tokenize", "ssplit", "pos"),
+    "sentiment": ("tokenize", "ssplit", "pos", "parse"),
+    "natlog": ("tokenize", "ssplit", "pos", "lemma"),
+    "openie": ("tokenize", "ssplit", "pos", "lemma", "depparse", "natlog"),
+    "quote": ("tokenize", "ssplit"),
+    "coref": ("tokenize", "ssplit", "pos", "lemma", "ner", "depparse"),
+    "dcoref": ("tokenize", "ssplit", "pos", "lemma", "ner", "parse"),
+    "relation": ("tokenize", "ssplit", "pos", "lemma", "ner", "parse", "depparse"),
+    "kbp": ("tokenize", "ssplit", "pos", "lemma", "ner", "parse", "coref"),
+    "truecase": ("tokenize", "ssplit", "pos", "lemma"),
+    "gender": ("tokenize", "ssplit", "pos"),
+}
+
+
+def find_missing_annotator_requirements(annotators):
+    """
+    Return a dict mapping each annotator with missing prerequisites to its missing list.
+    """
+    if not annotators:
+        return {}
+    if isinstance(annotators, str):
+        ann_list = [a.strip() for a in annotators.split(",") if a.strip()]
+    else:
+        ann_list = [str(a).strip() for a in annotators if str(a).strip()]
+    present = set(ann_list)
+    missing_by_ann = {}
+    for ann in ann_list:
+        reqs = CORENLP_ANNOTATOR_REQUIREMENTS.get(ann)
+        if not reqs:
+            continue
+        missing = []
+        for req in reqs:
+            if req in present:
+                continue
+            if req == "tokenize" and "cdc_tokenize" in present:
+                continue
+            if ann == "coref" and req == "depparse" and "parse" in present:
+                continue
+            missing.append(req)
+        if missing:
+            missing_by_ann[ann] = missing
+    return missing_by_ann
+
+
+def _format_missing_annotators_message(annotators, base_message):
+    """
+    Enrich a CoreNLP error message when prerequisite annotators are missing.
+    """
+    missing_by_ann = find_missing_annotator_requirements(annotators)
+    if not missing_by_ann:
+        return base_message
+    details = []
+    for ann, missing in missing_by_ann.items():
+        usual = ",".join(CORENLP_ANNOTATOR_REQUIREMENTS[ann])
+        details.append(f"annotator '{ann}' is missing prerequisite(s) {missing} (usual requirements: {usual})")
+    hint = "Possible missing CoreNLP annotators: " + "; ".join(details) + "."
+    if base_message:
+        return f"{hint} Original error: {base_message}"
+    return hint
+
+
+def _raise_for_missing_annotators(base_message, properties, default_annotators):
+    """Enrich CoreNLP NPE/missing-annotation errors with missing prerequisites."""
+    if properties.get("inputFormat", "text") == "text" and (
+        "NullPointerException" in base_message or "requires annotation" in base_message
+    ):
+        return _format_missing_annotators_message(properties.get("annotators") or default_annotators, base_message)
+    return base_message
+
 
 def validate_corenlp_props(properties=None, annotators=None, output_format=None):
     """ Do basic checks to validate CoreNLP properties """
@@ -470,7 +550,7 @@ class CoreNLPClient(RobustService):
             raise TimeoutException("Timeout requesting to CoreNLPServer. Maybe server is unavailable or your document is too long")
         except requests.exceptions.RequestException as e:
             if e.response is not None and e.response.text is not None:
-                raise AnnotationException(e.response.text) from e
+                raise AnnotationException(_raise_for_missing_annotators(e.response.text, properties, self.annotators)) from e
             elif e.args:
                 raise AnnotationException(e.args[0]) from e
             raise AnnotationException() from e
@@ -690,7 +770,7 @@ class CoreNLPClient(RobustService):
             if r.text.startswith("Timeout"):
                 raise TimeoutException(r.text)
             else:
-                raise AnnotationException(r.text)
+                raise AnnotationException(_raise_for_missing_annotators(r.text, properties, self.annotators))
         except json.JSONDecodeError:
             raise AnnotationException(r.text)
 
