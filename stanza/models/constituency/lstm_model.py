@@ -1211,8 +1211,9 @@ class LSTMModel(BaseModel, nn.Module):
                             scores[idx] = predictions[idx, index]
                             break
                     else: # yeah, else on a for loop, deal with it
+                        # bulk_apply will mark this state as broken
                         pred_trans[idx] = None
-                        scores[idx] = None
+                        scores[idx] = float("-inf")
 
         return predictions, pred_trans, scores.squeeze(1)
 
@@ -1228,7 +1229,10 @@ class LSTMModel(BaseModel, nn.Module):
         for state, prediction in zip(states, predictions):
             legal_idx = [idx for idx in range(prediction.shape[0]) if self.transitions[idx].is_legal(state, self)]
             if len(legal_idx) == 0:
+                # keep all_scores lined up with pred_trans.
+                # bulk_apply will mark this state as broken
                 pred_trans.append(None)
+                all_scores.append(torch.full((), float("-inf"), device=prediction.device))
                 continue
             scores = prediction[legal_idx]
             scores = torch.softmax(scores, dim=0)

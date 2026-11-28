@@ -271,6 +271,8 @@ class BaseModel(ABC):
         # used to track which indices we are currently parsing
         # since the parses get finished at different times, this will let us unsort after
         batch_indices = list(range(len(state_batch)))
+        # the index of the next sentence read from data_iterator
+        next_index = len(state_batch)
         horizon_iterator = iter([])
 
         if keep_constituents:
@@ -322,7 +324,8 @@ class BaseModel(ABC):
                     horizon_state = next(horizon_iterator, None)
 
                 state_batch.append(horizon_state)
-                batch_indices.append(len(treebank) + len(state_batch))
+                batch_indices.append(next_index)
+                next_index += 1
 
         treebank = utils.unsort(treebank, treebank_indices)
         return treebank
@@ -433,15 +436,18 @@ class BaseModel(ABC):
             for idx, constituent in zip(idxs, callback_constituents):
                 new_constituents[idx] = constituent
 
-        transitions = [trans for state, trans in zip(state_batch, transitions) if not state.broken]
+        # word_positions, constituents, and new_constituents only have
+        # entries for the states which were not broken in this call
+        transitions = [transitions[state_idx] for state_idx in valid_state_indices]
         if len(transitions) > 0:
-            new_transitions = self.push_transitions([state.transitions for state in state_batch if not state.broken], transitions)
+            new_transitions = self.push_transitions([state_batch[state_idx].transitions for state_idx in valid_state_indices], transitions)
             new_constituents = self.push_constituents(constituents, new_constituents)
         else:
             new_transitions = []
             new_constituents = []
 
-        for state, transition, word_position, transition_stack, constituents, state_idx in zip(state_batch, transitions, word_positions, new_transitions, new_constituents, valid_state_indices):
+        for transition, word_position, transition_stack, constituents, state_idx in zip(transitions, word_positions, new_transitions, new_constituents, valid_state_indices):
+            state = state_batch[state_idx]
             state_batch[state_idx] = state._replace(num_opens=state.num_opens + transition.delta_opens(),
                                                     word_position=word_position,
                                                     transitions=transition_stack,
