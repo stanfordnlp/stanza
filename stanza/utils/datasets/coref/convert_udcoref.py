@@ -22,6 +22,88 @@ tqdm = get_tqdm()
 IS_UDCOREF_FORMAT = True
 UDCOREF_ADDN = 0 if not IS_UDCOREF_FORMAT else 1
 
+SPANS = re.compile(r"(\(\w+(?:\[\d+/\d+\])?|[%\w]*(?:\[\d+/\d+\])?\))")
+_DISCONTINUOUS_RE = re.compile(r"^(.+)\[(\d+)/(\d+)\]$")
+
+
+def _parse_sentence_coref_spans(entities):
+    """
+    Parse CorefUD Entity annotations for one sentence into {entity_id: [(start, end), ...]}.
+
+    Discontinuous mentions such as ``e44523[1/2] ... e44523[2/2]`` are combined
+    into a single contiguous span covering all parts within the sentence.
+    """
+    refs = [SPANS.findall(entity) if entity else [] for entity in entities]
+    # refdict[eid] stores stacks of (start_word_idx, discontinuous_part_or_None)
+    refdict = defaultdict(list)
+    open_stack = []
+    final_refs = defaultdict(list)
+    # disc_parts[(eid, total_parts)] maps part_idx -> (start_word_idx, end_word_idx)
+    disc_parts = defaultdict(dict)
+
+    for indx, word_refs in enumerate(refs):
+        for token in word_refs:
+            if token[0] == "(":
+                raw_id = token[1 + UDCOREF_ADDN:]
+                disc_match = _DISCONTINUOUS_RE.match(raw_id)
+                if disc_match:
+                    entity_id = disc_match.group(1)
+                    disc = (int(disc_match.group(2)), int(disc_match.group(3)))
+                else:
+                    entity_id = raw_id
+                    disc = None
+                refdict[entity_id].append((indx, disc))
+                open_stack.append((entity_id, disc))
+            elif token[-1] == ")":
+                body = token[:-1]
+                disc_match = _DISCONTINUOUS_RE.match(body)
+                if disc_match:
+                    base = disc_match.group(1)
+                    close_disc = (int(disc_match.group(2)), int(disc_match.group(3)))
+                else:
+                    base = body
+                    close_disc = None
+
+                if base[UDCOREF_ADDN:].isnumeric() and ((not UDCOREF_ADDN) or base.startswith("e")):
+                    entity_id = base[UDCOREF_ADDN:]
+                    stack = refdict[entity_id]
+                    if not stack:
+                        # likely zero anaphora
+                        continue
+                    if close_disc is not None:
+                        match_pos = next(
+                            (k for k in range(len(stack) - 1, -1, -1) if stack[k][1] == close_disc),
+                            len(stack) - 1,
+                        )
+                        start_idx, open_disc = stack.pop(match_pos)
+                    else:
+                        start_idx, open_disc = stack.pop(-1)
+                    for k in range(len(open_stack) - 1, -1, -1):
+                        if open_stack[k] == (entity_id, open_disc):
+                            open_stack.pop(k)
+                            break
+                else:
+                    if not open_stack:
+                        continue
+                    entity_id, open_disc = open_stack.pop()
+                    start_idx, _ = refdict[entity_id].pop(-1)
+
+                disc = close_disc or open_disc
+                if disc is None:
+                    final_refs[entity_id].append((start_idx, indx))
+                else:
+                    part_idx, total_parts = disc
+                    parts = disc_parts[(entity_id, total_parts)]
+                    parts[part_idx] = (start_idx, indx)
+                    if len(parts) == total_parts:
+                        combined_start = min(s for s, _ in parts.values())
+                        combined_end = max(e for _, e in parts.values())
+                        final_refs[entity_id].append((combined_start, combined_end))
+                        del disc_parts[(entity_id, total_parts)]
+
+    return dict(final_refs)
+
+
 def process_documents(docs, augment=False):
     # docs = sections
     processed_section = []
@@ -74,11 +156,10 @@ def process_documents(docs, augment=False):
         head2span = []
         is_zero = []
         word_total = 0
-        SPANS = re.compile(r"(\(\w+|[%\w]+\))")
+        word_total = 0
         do_ctn = False # if we broke in the loop
         for parsed_sentence in doc.sentences:
-            # spans regex
-            # parse the misc column, leaving on "Entity" entries
+            # parse the misc column, leaving only "Entity" entries
             misc = [[k.split("=")
                     for k in j
                     if k.split("=")[0] == "Entity"]
@@ -86,34 +167,7 @@ def process_documents(docs, augment=False):
                     for j in [i.misc.split("|") if i.misc else []]]
             # and extract the Entity entry values
             entities = [i[0][1] if len(i) > 0 else None for i in misc]
-            # extract reference information
-            refs = [SPANS.findall(i) if i else [] for i in entities]
-            # and calculate spans: the basic rule is (e... begins a reference
-            # and ) without e before ends the most recent reference
-            # every single time we get a closing element, we pop it off
-            # the refdict and insert the pair to final_refs
-            refdict = defaultdict(list)
-            final_refs = defaultdict(list)
-            last_ref = None
-            for indx, i in enumerate(refs):
-                for j in i:
-                    # this is the beginning of a reference
-                    if j[0] == "(":
-                        refdict[j[1+UDCOREF_ADDN:]].append(indx)
-                        last_ref = j[1+UDCOREF_ADDN:]
-                    # at the end of a reference, if we got exxxxx, that ends
-                    # a particular refereenc; otherwise, it ends the last reference
-                    elif j[-1] == ")" and j[UDCOREF_ADDN:-1].isnumeric():
-                        if (not UDCOREF_ADDN) or j[0] == "e":
-                            try:
-                                final_refs[j[UDCOREF_ADDN:-1]].append((refdict[j[UDCOREF_ADDN:-1]].pop(-1), indx))
-                            except IndexError:
-                                # this is probably zero anaphora
-                                continue
-                    elif j[-1] == ")":
-                        final_refs[last_ref].append((refdict[last_ref].pop(-1), indx))
-                        last_ref = None
-            final_refs = dict(final_refs)
+            final_refs = _parse_sentence_coref_spans(entities)
             # convert it to the right format (specifically, in (ref, start, end) tuples)
             coref_spans = []
             for k, v in final_refs.items():
