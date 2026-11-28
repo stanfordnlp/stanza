@@ -644,6 +644,14 @@ class TestTrainer:
         args = ['--bert_model', transformer_name, '--bert_finetune', '--optim', 'adamw', '--use_peft']
         args, trained_model = self.run_train_test(wordvec_pretrain_file, str(tmp_path), extra_args=args)
 
+    def test_peft_no_multistage(self, wordvec_pretrain_file):
+        """
+        Building a peft model without --multistage should finetune the transformer from the start
+        """
+        tr = build_trainer(wordvec_pretrain_file, '--bert_model', 'hf-internal-testing/tiny-bert', '--use_peft', '--no_multistage')
+        assert tr.model.args['bert_finetune']
+        assert any(group['param_group_name'] == 'bert' for group in tr.optimizer.param_groups)
+
     def test_peft_twostage_finetune(self, wordvec_pretrain_file):
         with tempfile.TemporaryDirectory(dir=TEST_WORKING_DIR) as tmpdirname:
             num_epochs = 6

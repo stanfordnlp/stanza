@@ -278,7 +278,7 @@ class Trainer(BaseTrainer):
         if args['use_peft']:
             peft_name = "constituency"
             bert_model, bert_tokenizer = load_bert(args['bert_model'])
-            bert_model = build_peft_wrapper(bert_model, temp_args, tlogger, adapter_name=peft_name)
+            bert_model = build_peft_wrapper(bert_model, args, tlogger, adapter_name=peft_name)
         elif args['bert_finetune'] or args['stage1_bert_finetune']:
             bert_model, bert_tokenizer = load_bert(args['bert_model'])
         else:
