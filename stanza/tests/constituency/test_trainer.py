@@ -669,6 +669,27 @@ class TestTrainer:
         assert tr.model.args['bert_finetune']
         assert any(group['param_group_name'] == 'bert' for group in tr.optimizer.param_groups)
 
+    def test_peft_stage2_detached(self, wordvec_pretrain_file):
+        """
+        After --stage1_bert_finetune, the second stage should not backprop through the transformer
+
+        The bert_layer_mix should still be trained in the second stage, though
+        """
+        with tempfile.TemporaryDirectory(dir=TEST_WORKING_DIR) as tmpdirname:
+            num_epochs = 4
+            args = ['--bert_model', 'hf-internal-testing/tiny-bert', '--stage1_bert_finetune', '--optim', 'adamw', '--use_peft']
+            args, trained_model = self.run_train_test(wordvec_pretrain_file, tmpdirname, num_epochs=num_epochs, extra_args=args)
+            model = trained_model.model
+            assert not model.bert_finetuning
+            lora_params = [p for n, p in model.bert_model.named_parameters() if 'lora' in n]
+            assert len(lora_params) > 0
+            assert all(p.grad is None for p in lora_params)
+
+            trainer_prev = trainer.Trainer.load(args['save_each_name'] % (num_epochs - 1), args=args, load_optimizer=False)
+            trainer_next = trainer.Trainer.load(args['save_each_name'] % num_epochs, args=args, load_optimizer=False)
+            assert trainer_prev.model.bert_layer_mix is not None
+            assert not torch.allclose(trainer_prev.model.bert_layer_mix.weight, trainer_next.model.bert_layer_mix.weight)
+
     def test_peft_twostage_finetune(self, wordvec_pretrain_file):
         with tempfile.TemporaryDirectory(dir=TEST_WORKING_DIR) as tmpdirname:
             num_epochs = 6

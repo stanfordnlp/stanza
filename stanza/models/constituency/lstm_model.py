@@ -356,6 +356,10 @@ class LSTMModel(BaseModel, nn.Module):
         self.force_bert_saved = force_bert_saved or self.args['bert_finetune'] or self.args['stage1_bert_finetune']
         attach_bert_model(self, bert_model, bert_tokenizer, self.args.get('use_peft', False), self.force_bert_saved)
         self.peft_name = peft_name
+        # whether gradients flow back into the transformer when training
+        # the training loop updates this each epoch, depending on
+        # whether the optimizer is currently training the transformer
+        self.bert_finetuning = self.args['bert_finetune'] or self.args['stage1_bert_finetune']
 
         if bert_model is not None:
             if bert_tokenizer is None:
@@ -816,7 +820,7 @@ class LSTMModel(BaseModel, nn.Module):
             # we will take 1:-1 if we don't care about the endpoints
             bert_embeddings = extract_bert_embeddings(self.args['bert_model'], self.bert_tokenizer, self.bert_model, all_word_labels, device,
                                                       keep_endpoints=self.sentence_boundary_vectors is not SentenceBoundary.NONE,
-                                                      detach=not self.args['bert_finetune'] and not self.args['stage1_bert_finetune'],
+                                                      detach=not self.bert_finetuning or not self.training,
                                                       bert_layer_mix=self.bert_layer_mix if self.bert_layer_mix is not None else None,
                                                       peft_name=self.peft_name)
 

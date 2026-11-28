@@ -324,6 +324,8 @@ def next_epoch_data(leftover_training_data, train_data, epoch_size):
 def update_bert_learning_rate(args, optimizer, epochs_trained):
     """
     Update the learning rate for the bert finetuning, if applicable
+
+    Returns True if the optimizer will update the transformer this epoch
     """
     # would be nice to have a parameter group specific scheduler
     # however, there is an issue with the optimizer we had the most success with, madgrad
@@ -336,6 +338,7 @@ def update_bert_learning_rate(args, optimizer, epochs_trained):
             break
     else:
         raise AssertionError("There should always be a base parameter group")
+    bert_finetuning = False
     for param_group in optimizer.param_groups:
         if param_group['param_group_name'] == 'bert':
             # Occasionally a model goes haywire and forgets how to use the transformer
@@ -356,6 +359,9 @@ def update_bert_learning_rate(args, optimizer, epochs_trained):
                 param_group['lr'] = base_param_group['lr'] * args['bert_learning_rate']
             if param_group['lr'] != old_lr:
                 tlogger.info("Setting %s finetuning rate from %f to %f", param_group['param_group_name'], old_lr, param_group['lr'])
+            if param_group['lr'] > 0.0:
+                bert_finetuning = True
+    return bert_finetuning
 
 def iterate_training(args, trainer, train_trees, train_sequences, transitions, dev_trees, silver_trees, silver_sequences, foundation_cache, evaluator):
     """
@@ -435,7 +441,13 @@ def iterate_training(args, trainer, train_trees, train_sequences, transitions, d
     for trainer.epochs_trained in range(trainer.epochs_trained+1, args['epochs']+1):
         trainer.train()
         tlogger.info("Starting epoch %d", trainer.epochs_trained)
-        update_bert_learning_rate(args, trainer.optimizer, trainer.epochs_trained)
+        bert_finetuning = update_bert_learning_rate(args, trainer.optimizer, trainer.epochs_trained)
+        if trainer.model.bert_model is not None and bert_finetuning != trainer.model.bert_finetuning:
+            # if the transformer isn't being updated, such as in the
+            # second stage after --stage1_bert_finetune, there's no
+            # point in backpropagating through it
+            tlogger.info("%s gradients through the transformer starting at epoch %d", "Using" if bert_finetuning else "Not using", trainer.epochs_trained)
+        trainer.model.bert_finetuning = bert_finetuning
 
         if args['log_norms']:
             trainer.log_norms()
