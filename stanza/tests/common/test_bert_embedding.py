@@ -64,3 +64,33 @@ class TestLoadBert:
         from stanza.models.common.bert_embedding import load_bert
         model, _ = load_bert(BERT_MODEL, enable_gradient_checkpointing=False)
         assert not model.is_gradient_checkpointing
+
+def test_layer_mix_trains_when_detached(tiny_bert):
+    """
+    With detach=True, the transformer gets no gradient, but the bert_layer_mix still should
+    """
+    m, t = tiny_bert
+    device = next(m.parameters()).device
+    num_layers = m.config.num_hidden_layers + 1
+    bert_layer_mix = torch.nn.Linear(num_layers, 1, bias=False)
+    torch.nn.init.uniform_(bert_layer_mix.weight)
+
+    m.zero_grad(set_to_none=True)
+    features = extract_bert_embeddings(BERT_MODEL, t, m, [["This", "is", "a", "test"]], device, False, detach=True, bert_layer_mix=bert_layer_mix)
+    sum(x.sum() for x in features).backward()
+    assert bert_layer_mix.weight.grad is not None
+    assert torch.any(bert_layer_mix.weight.grad != 0.0)
+    assert all(p.grad is None for p in m.parameters())
+
+def test_layer_mix_no_grad(tiny_bert):
+    """
+    Under torch.no_grad, as at inference time, the layer mix should not build a graph
+    """
+    m, t = tiny_bert
+    device = next(m.parameters()).device
+    num_layers = m.config.num_hidden_layers + 1
+    bert_layer_mix = torch.nn.Linear(num_layers, 1, bias=False)
+
+    with torch.no_grad():
+        features = extract_bert_embeddings(BERT_MODEL, t, m, [["This", "is", "a", "test"]], device, False, detach=True, bert_layer_mix=bert_layer_mix)
+    assert not features[0].requires_grad
