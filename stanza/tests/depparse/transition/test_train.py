@@ -29,6 +29,15 @@ class TestParser:
         trainer = run_training(tmp_path, wordvec_pretrain_file, TRAIN_DATA, DEV_DATA, model_type="transition")
         assert trainer.args['model_type'] == 'transition'
 
+    def test_train_transition_dims(self, tmp_path, wordvec_pretrain_file):
+        """
+        Test training with different sizes for the transition embedding and transition LSTM
+        """
+        trainer = run_training(tmp_path, wordvec_pretrain_file, TRAIN_DATA, DEV_DATA, model_type="transition",
+                               extra_args=['--transition_embedding_dim', '15', '--transition_hidden_dim', '25'])
+        assert trainer.model.transition_start.shape == (15,)
+        assert trainer.model.transition_h0.shape[-1] == 25
+
     def test_train_bilstm_merge(self, tmp_path, wordvec_pretrain_file):
         """
         Test training with the bilstm merge method

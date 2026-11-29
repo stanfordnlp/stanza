@@ -124,7 +124,9 @@ class TransitionParser(EmbeddingParser):
                                                  embedding_dim = self.transition_embedding_dim)
         self.transition_lstm = nn.LSTM(input_size=self.transition_embedding_dim, hidden_size=self.transition_hidden_dim, num_layers=self.args['num_layers'], dropout=self.args['dropout'])
         # random note: this does properly train when built from a .zeros()
-        self.transition_start = nn.Parameter(torch.zeros(self.args['transition_hidden_dim']))
+        # this is the transition LSTM input before any transitions,
+        # so it is the size of a transition embedding
+        self.transition_start = nn.Parameter(torch.zeros(self.transition_embedding_dim))
         self.transition_h0 = nn.Parameter(torch.zeros(self.args['num_layers'], self.args['transition_hidden_dim']))
         self.transition_c0 = nn.Parameter(torch.zeros(self.args['num_layers'], self.args['transition_hidden_dim']))
 
