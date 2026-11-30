@@ -196,3 +196,9 @@ class TransformerTreeStack(nn.Module):
         Refactored so that alternate structures have an easy way of getting the output
         """
         return stack.value.output
+
+    def outputs(self, stacks):
+        """
+        Return the outputs of a list of stacks as one B x output_size tensor
+        """
+        return torch.stack([self.output(stack) for stack in stacks])

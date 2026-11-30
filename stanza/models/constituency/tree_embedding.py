@@ -62,14 +62,14 @@ class TreeEmbedding(nn.Module):
 
         word_begin_hx = torch.stack([state.word_queue[0].hx for state in states])
         word_end_hx = torch.stack([state.word_queue[state.word_position].hx for state in states])
-        transition_hx = torch.stack([self.constituency_parser.transition_stack.output(state.transitions) for state in states])
+        transition_hx = self.constituency_parser.transition_stack.outputs([state.transitions for state in states])
         # go down one layer to get the embedding off the top of the S, not the ROOT
         # (in terms of the typical treebank)
         # the idea being that the ROOT has no additional information
         # and may even have 0s for the embedding in certain circumstances,
         # such as after learning UNTIED_MAX long enough
         if self.config["top_layer"]:
-            constituent_hx = torch.stack([self.constituency_parser.constituent_stack.output(state.constituents) for state in states])
+            constituent_hx = self.constituency_parser.constituent_stack.outputs([state.constituents for state in states])
         else:
             constituent_hx = torch.cat([constituents[-2].tree_hx for constituents in constituent_lists], dim=0)
 

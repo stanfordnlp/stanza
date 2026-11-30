@@ -14,10 +14,63 @@ from collections import namedtuple
 import torch
 import torch.nn as nn
 
+from stanza.models.common.data import get_long_tensor_deferred
 from stanza.models.common.utils import initialize_forget_gate_bias
 from stanza.models.constituency.tree_stack import TreeStack
 
-Node = namedtuple("Node", ['value', 'lstm_hx', 'lstm_cx', 'output'])
+# lstm_hx and lstm_cx are the num_layers x B x hidden_size states of the
+# whole batch this node was built in, and output is the B x hidden_size
+# last layer output of that batch.  row is this node's index in the batch.
+# Keeping the batch tensors, rather than slicing out each node's row,
+# lets the next step gather the rows it needs with a few index ops
+Node = namedtuple("Node", ['value', 'lstm_hx', 'lstm_cx', 'output', 'row'])
+
+def gather_rows(nodes, fields):
+    """
+    Gather the rows of the given nodes from their batch tensors
+
+    fields is a list of (field name, batch dimension) pairs.  All of
+    the fields of a node must come from the same batch.
+
+    Returns one tensor per field, with the rows in the order of nodes
+    """
+    first = nodes[0]
+    first_source = getattr(first, fields[0][0])
+    rows = [node.row for node in nodes]
+    if all(getattr(node, fields[0][0]) is first_source for node in nodes):
+        if rows == list(range(first_source.shape[fields[0][1]])):
+            # the entire batch, in order
+            return [getattr(first, field) for field, _ in fields]
+        index = get_long_tensor_deferred(rows, first_source.device)
+        return [getattr(first, field).index_select(dim, index) for field, dim in fields]
+
+    # the nodes come from several batches.  gather from each batch,
+    # then put the rows back in the order of nodes
+    groups = {}
+    for position, node in enumerate(nodes):
+        key = id(getattr(node, fields[0][0]))
+        if key not in groups:
+            groups[key] = (node, [], [])
+        groups[key][1].append(node.row)
+        groups[key][2].append(position)
+    gathered_positions = [position for _, _, positions in groups.values() for position in positions]
+    inverse = [0] * len(nodes)
+    for gathered_idx, position in enumerate(gathered_positions):
+        inverse[position] = gathered_idx
+    # copy all of the indices to the device at once
+    all_indices = get_long_tensor_deferred([row for _, group_rows, _ in groups.values() for row in group_rows] + inverse, first_source.device)
+    group_indices = []
+    start = 0
+    for _, group_rows, _ in groups.values():
+        group_indices.append(all_indices[start:start+len(group_rows)])
+        start += len(group_rows)
+    inverse = all_indices[start:]
+
+    results = []
+    for field, dim in fields:
+        pieces = [getattr(node, field).index_select(dim, index) for (node, _, _), index in zip(groups.values(), group_indices)]
+        results.append(torch.cat(pieces, dim=dim).index_select(dim, inverse))
+    return results
 
 class LSTMTreeStack(nn.Module):
     def __init__(self, input_size, hidden_size, num_lstm_layers, dropout, uses_boundary_vector, input_dropout, forget_bias):
@@ -61,17 +114,15 @@ class LSTMTreeStack(nn.Module):
         if self.uses_boundary_vector:
             start = self.start_embedding.unsqueeze(0).unsqueeze(0)
             output, (hx, cx) = self.lstm(start)
-            output = output[0, 0, :]
-            hx = hx.squeeze(1)
-            cx = cx.squeeze(1)
+            output = output[0]
         else:
-            start = self.input_zeros
-            hx = self.hidden_zeros
-            cx = self.hidden_zeros
-            # for the initial state, last layer hx is hx[-1, 0, :]
+            hx = self.hidden_zeros.unsqueeze(1)
+            cx = hx
+            # for the initial state, the last layer output is the last layer of hx
             output = hx[-1]
 
-        return TreeStack(value=Node(initial_value, hx, cx, output), parent=None, length=1)
+        # the initial state is a batch of size 1
+        return TreeStack(value=Node(initial_value, hx, cx, output, 0), parent=None, length=1)
 
     def push_states(self, stacks, values, inputs):
         """
@@ -83,15 +134,13 @@ class LSTMTreeStack(nn.Module):
         """
         inputs = self.input_dropout(inputs)
 
-        hx = torch.stack([t.value.lstm_hx for t in stacks], dim=1)
-        cx = torch.stack([t.value.lstm_cx for t in stacks], dim=1)
+        hx, cx = gather_rows([t.value for t in stacks], [('lstm_hx', 1), ('lstm_cx', 1)])
         output, (hx, cx) = self.lstm(inputs, (hx, cx))
 
         # output shape: (1, batch, hidden_size) since input is one step
-        # squeeze the time dimension once rather than slicing per node
         last_layer = output[0]  # (batch, hidden_size)
 
-        new_stacks = [stack.push(Node(transition, hx[:, i, :], cx[:, i, :], last_layer[i]))
+        new_stacks = [stack.push(Node(transition, hx, cx, last_layer, i))
                       for i, (stack, transition) in enumerate(zip(stacks, values))]
         return new_stacks
 
@@ -101,4 +150,11 @@ class LSTMTreeStack(nn.Module):
 
         Refactored so that alternate structures have an easy way of getting the output
         """
-        return stack.value.output
+        node = stack.value
+        return node.output[node.row]
+
+    def outputs(self, stacks):
+        """
+        Return the outputs of a list of stacks as one B x hidden_size tensor
+        """
+        return gather_rows([stack.value for stack in stacks], [('output', 0)])[0]
