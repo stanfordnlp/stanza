@@ -106,6 +106,21 @@ class BatchStats(namedtuple("BatchStats", ['batch_loss', 'transitions_correct', 
             stats = "%s\n%s" % (stats, repairs)
         return stats
 
+def long_tensor(values, device):
+    """
+    Returns a long tensor of values on device
+
+    A blocking copy from the CPU to the GPU synchronizes the GPU, so on
+    the GPU the values go through pinned memory with a non-blocking copy
+    """
+    if device.type == 'cuda':
+        return torch.tensor(values, dtype=torch.long, pin_memory=True).to(device, non_blocking=True)
+    return torch.tensor(values, dtype=torch.long, device=device)
+
+# choose_transitions copies this many of the top scoring transitions to the CPU
+# the highest scoring transition is almost always legal
+CHOOSE_TOP_K = 4
+
 class TransitionScores(namedtuple("TransitionScores", ['output_hx', 'output_lens', 'left_deprels', 'right_deprels', 'left_offsets', 'right_offsets'])):
     """
     The scores of the possible transitions for a batch of states
@@ -291,7 +306,7 @@ class TransitionParser(EmbeddingParser):
             return torch.stack([states[state_idx].word_embeddings[word_idx] for state_idx, word_idx in zip(state_idxs, word_idxs)], dim=0)
         table = batch_embeddings.words
         index = [states[state_idx].sentence_offset + word_idx for state_idx, word_idx in zip(state_idxs, word_idxs)]
-        return table[torch.tensor(index, dtype=torch.long, device=table.device)]
+        return table[long_tensor(index, table.device)]
 
     def gather_subtree_embeddings(self, states, state_idxs, word_idxs):
         """
@@ -302,21 +317,28 @@ class TransitionParser(EmbeddingParser):
             return self.gather_word_embeddings(states, state_idxs, word_idxs)
         return torch.stack([states[state_idx].subtree_embeddings[word_idx] for state_idx, word_idx in zip(state_idxs, word_idxs)], dim=0)
 
-    def dependent_projections(self, states, state_idxs, word_idxs, merge_words, field):
+    def dependent_projections(self, states, state_idxs, word_idxs, num_left):
         """
         Returns the dependent half of merge_words applied to the subtree embeddings of word_idxs[i] in states[state_idxs[i]]
 
+        The first num_left rows use merge_words_left, and the rest use merge_words_right.
+
         With NONE, the subtree embeddings are the word embeddings, so
-        build_initial_states computes this projection once for every
-        word in the batch, and field names which table to read
+        build_initial_states computes both projections once for every
+        word in the batch
         """
         batch_embeddings = self.shared_batch_embeddings(states)
-        if batch_embeddings is not None and getattr(batch_embeddings, field) is not None:
-            table = getattr(batch_embeddings, field)
+        if batch_embeddings is not None and batch_embeddings.dependents is not None:
+            # the right projections come after the left projections in the table
+            right_offset = batch_embeddings.words.shape[0]
             index = [states[state_idx].sentence_offset + word_idx for state_idx, word_idx in zip(state_idxs, word_idxs)]
-            return table[torch.tensor(index, dtype=torch.long, device=table.device)]
+            for idx in range(num_left, len(index)):
+                index[idx] += right_offset
+            return batch_embeddings.dependents[long_tensor(index, batch_embeddings.dependents.device)]
+        hidden_dim = self.args['hidden_dim'] * 2
         dependents = self.gather_subtree_embeddings(states, state_idxs, word_idxs)
-        return nn.functional.linear(dependents, merge_words.weight[:, :self.args['hidden_dim'] * 2])
+        return torch.cat([nn.functional.linear(dependents[:num_left], self.merge_words_left.weight[:, :hidden_dim]),
+                          nn.functional.linear(dependents[num_left:], self.merge_words_right.weight[:, :hidden_dim])], dim=0)
 
     def add_partial_tree_start(self, num_states, stack_states, stack_embeddings):
         """
@@ -378,7 +400,7 @@ class TransitionParser(EmbeddingParser):
                 return h0, c0
 
         rows = [row for group in groups.values() for row in group[3]]
-        rows = torch.tensor(rows, dtype=torch.long, device=start_h.device)
+        rows = long_tensor(rows, start_h.device)
         pieces_h = []
         pieces_c = []
         order = []
@@ -402,7 +424,7 @@ class TransitionParser(EmbeddingParser):
             inverse = [0] * len(order)
             for idx, position in enumerate(order):
                 inverse[position] = idx
-            inverse = torch.tensor(inverse, dtype=torch.long, device=h.device)
+            inverse = long_tensor(inverse, h.device)
             h = h.index_select(1, inverse)
             c = c.index_select(1, inverse)
         return h, c
@@ -483,7 +505,7 @@ class TransitionParser(EmbeddingParser):
         has_transitions = [len(state.transitions) > 0 for state in states]
         transition_ids = [self.transition_index(state.transitions[-1]) if has_transition else 0
                           for state, has_transition in zip(states, has_transitions)]
-        transition_embeddings = self.transition_embedding(torch.tensor(transition_ids, dtype=torch.long, device=device))
+        transition_embeddings = self.transition_embedding(long_tensor(transition_ids, device))
         if not all(has_transitions):
             transition_embeddings = torch.stack([emb if has_transition else self.transition_start
                                                  for emb, has_transition in zip(transition_embeddings, has_transitions)], dim=0)
@@ -512,17 +534,17 @@ class TransitionParser(EmbeddingParser):
         right_deprels = None
         if len(left_words) > 0:
             num_left = len(left_words)
-            candidate_index = torch.tensor([left_states + right_states, left_cols + right_cols, left_tops + right_tops],
-                                           dtype=torch.long, device=device)
+            candidate_index = long_tensor([left_states + right_states, left_cols + right_cols, left_tops + right_tops], device)
             candidate_states, candidate_cols, candidate_tops = candidate_index
 
             # merge_words is a Linear over [dependent, top of stack]
             # it is computed as the sum of the two halves of the Linear,
             # so that the top of the stack half is only computed once per state,
             # and with NONE the dependent half is only computed once per batch
-            left_merged = (self.dependent_projections(states, left_states, left_words, self.merge_words_left, 'left_dependents') +
+            dependents = self.dependent_projections(states, left_states + right_states, left_words + right_words, num_left)
+            left_merged = (dependents[:num_left] +
                            nn.functional.linear(top_embeddings, self.merge_words_left.weight[:, hidden_dim:], self.merge_words_left.bias)[candidate_tops[:num_left]])
-            right_merged = (self.dependent_projections(states, right_states, right_words, self.merge_words_right, 'right_dependents') +
+            right_merged = (dependents[num_left:] +
                             nn.functional.linear(top_embeddings, self.merge_words_right.weight[:, hidden_dim:], self.merge_words_right.bias)[candidate_tops[num_left:]])
 
             # in addition to the current words, we also use the current transition and partial tree
@@ -759,17 +781,24 @@ class TransitionParser(EmbeddingParser):
                 right_targets.append(self.relation_to_id[gold_transition.deprel])
             else:
                 raise AssertionError("Unknown transition %s" % gold_transition)
-        targets = torch.tensor(targets, dtype=torch.long, device=device)
+        # all of the indices are copied to the device at once
+        num_states = len(targets)
+        num_left = len(left_rows)
+        num_right = len(right_rows)
+        indices = long_tensor(targets + left_rows + right_rows + left_targets + right_targets, device)
+        targets = indices[:num_states]
+        left_rows = indices[num_states:num_states+num_left]
+        right_rows = indices[num_states+num_left:num_states+num_left+num_right]
+        deprel_targets = indices[num_states+num_left+num_right:]
         total_loss = self.transition_loss_function(scores.output_hx, targets)
 
         deprel_hx = []
-        if len(left_rows) > 0:
-            deprel_hx.append(scores.left_deprels[torch.tensor(left_rows, dtype=torch.long, device=device)])
-        if len(right_rows) > 0:
-            deprel_hx.append(scores.right_deprels[torch.tensor(right_rows, dtype=torch.long, device=device)])
+        if num_left > 0:
+            deprel_hx.append(scores.left_deprels[left_rows])
+        if num_right > 0:
+            deprel_hx.append(scores.right_deprels[right_rows])
         if len(deprel_hx) > 0:
             deprel_hx = torch.cat(deprel_hx, dim=0)
-            deprel_targets = torch.tensor(left_targets + right_targets, dtype=torch.long, device=device)
             total_loss += self.deprel_loss_function(deprel_hx, deprel_targets) * self.args['transition_relation_learning_factor']
         return total_loss
 
@@ -827,7 +856,7 @@ class TransitionParser(EmbeddingParser):
         """
         Turn column idx of the output (see TransitionScores) into a transition
 
-        best_left_deprels and best_right_deprels are lists of the highest scoring
+        best_left_deprels and best_right_deprels are the highest scoring
         relation for each row of the left & right deprels
         """
         if idx == 0:
@@ -839,13 +868,13 @@ class TransitionParser(EmbeddingParser):
             # so we start counting as if the first left index (idx==2) represents 1
             head = idx - 1
             # ... but the rows of the deprels start from word 1
-            deprel = relations[best_left_deprels[left_offset + head - 1]]
+            deprel = relations[int(best_left_deprels[left_offset + head - 1])]
             if head == state.current_heads[-2]:
                 return ProjectiveLeft(deprel=deprel)
             return NonprojectiveLeft(deprel=deprel, word_idx=head)
         if idx < state.word_position + len(state.current_heads) + 1:
             head = idx - 2 - state.word_position
-            deprel = relations[best_right_deprels[right_offset + head]]
+            deprel = relations[int(best_right_deprels[right_offset + head])]
             if head == len(state.current_heads) - 2:
                 return ProjectiveRight(deprel=deprel)
             return NonprojectiveRight(deprel=deprel, word_idx=state.current_heads[head])
@@ -856,35 +885,46 @@ class TransitionParser(EmbeddingParser):
         """
         Choose the highest scoring legal transition for each state
 
-        All of the scores are copied to the CPU at once, rather than
-        synchronizing with the GPU once per state
+        Only the top CHOOSE_TOP_K transitions of each state are copied to
+        the CPU, along with the best deprel of each attachment, all at
+        once.  A state with none of those legal is sorted in full
         """
-        order = torch.argsort(scores.output_hx.detach(), dim=1, descending=True)
+        output_hx = scores.output_hx.detach()
+        top_k = min(CHOOSE_TOP_K, output_hx.shape[1])
+        _, order = torch.topk(output_hx, top_k, dim=1)
         best_left_deprels = None
         best_right_deprels = None
         if scores.left_deprels is not None:
             best_left_deprels = torch.argmax(scores.left_deprels.detach(), dim=1)
             best_right_deprels = torch.argmax(scores.right_deprels.detach(), dim=1)
-        order = order.cpu().tolist()
+        order = order.cpu().numpy()
         if best_left_deprels is not None:
-            best_left_deprels = best_left_deprels.cpu().tolist()
-            best_right_deprels = best_right_deprels.cpu().tolist()
+            best_left_deprels = best_left_deprels.cpu().numpy()
+            best_right_deprels = best_right_deprels.cpu().numpy()
 
-        transitions = []
-        for state_idx, state in enumerate(states):
+        def first_legal(state_idx, state, candidates):
             output_len = scores.output_lens[state_idx]
-            for idx in order[state_idx]:
+            for idx in candidates:
+                idx = int(idx)
                 if idx >= output_len:
                     # the padding has -inf scores, so there are no actions left
-                    raise AssertionError("Found a state with no legal actions!")
+                    return None
                 action = TransitionParser.idx_to_action(relations, state, idx, best_left_deprels, best_right_deprels,
                                                         scores.left_offsets[state_idx], scores.right_offsets[state_idx])
                 if action.is_legal(state):
-                    transitions.append(action)
-                    break
-            else:
+                    return action
+            return None
+
+        transitions = []
+        for state_idx, state in enumerate(states):
+            action = first_legal(state_idx, state, order[state_idx])
+            if action is None and top_k < scores.output_lens[state_idx]:
+                full_order = torch.argsort(output_hx[state_idx], descending=True).cpu().numpy()
+                action = first_legal(state_idx, state, full_order)
+            if action is None:
                 # no actions were legal?  this is a serious problem
                 raise AssertionError("Found a state with no legal actions!")
+            transitions.append(action)
         return transitions
 
     def update_states(self, states, transitions, transition_h0, transition_c0, partial_tree_h0, partial_tree_c0):
@@ -960,15 +1000,14 @@ class TransitionParser(EmbeddingParser):
         # the states look up words in one flattened table for the whole batch
         max_len = lstm_outputs.shape[1]
         words = lstm_outputs.reshape(-1, lstm_outputs.shape[2])
-        left_dependents = None
-        right_dependents = None
+        dependents = None
         if self.args['transition_subtree_combination'] is SubtreeCombination.NONE:
             # the dependent half of merge_words only depends on the word,
             # so it is calculated once here for every word in the batch
             hidden_dim = self.args['hidden_dim'] * 2
-            left_dependents = nn.functional.linear(words, self.merge_words_left.weight[:, :hidden_dim])
-            right_dependents = nn.functional.linear(words, self.merge_words_right.weight[:, :hidden_dim])
-        batch_embeddings = BatchEmbeddings(words, left_dependents, right_dependents)
+            dependents = torch.cat([nn.functional.linear(words, self.merge_words_left.weight[:, :hidden_dim]),
+                                    nn.functional.linear(words, self.merge_words_right.weight[:, :hidden_dim])], dim=0)
+        batch_embeddings = BatchEmbeddings(words, dependents)
         for state_idx, (state, lstm_output, sentlen) in enumerate(zip(states, lstm_outputs, sentlens)):
             # the sentences are all prepended with root
             # which is fine, since we need an embedding for word 0
