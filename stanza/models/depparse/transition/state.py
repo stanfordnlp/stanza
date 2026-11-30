@@ -9,6 +9,7 @@ from collections import defaultdict
 from collections import namedtuple
 
 import networkx as nx
+import torch
 
 from stanza.models.depparse.transition.transitions import ProjectiveRight, NonprojectiveRight, ProjectiveLeft, NonprojectiveLeft, Shift, Finalize
 
@@ -135,6 +136,7 @@ def from_gold(sentence):
 def states_from_heads(heads, deprels, texts, sentlens):
     """
     the head and text as passed around by the dependency parser training.
+    heads should be lists of ints, one list per sentence
     deprel should be the actual names, perhaps using vocab.unmap
     sentlens should be the exact length - the data module adds 1, so subtract that first
     """
@@ -142,7 +144,7 @@ def states_from_heads(heads, deprels, texts, sentlens):
     for head, deprel, text, sentlen in zip(heads, deprels, texts, sentlens):
         gold_graph = nx.DiGraph()
         for word_idx in range(sentlen):
-            gold_graph.add_edge(word_idx+1, head[word_idx].item(), deprel=deprel[word_idx])
+            gold_graph.add_edge(word_idx+1, head[word_idx], deprel=deprel[word_idx])
         try:
             states.append(state_from_graph(gold_graph))
         except ValueError as e:
@@ -150,6 +152,12 @@ def states_from_heads(heads, deprels, texts, sentlens):
     return states
 
 def states_from_data_batch(vocab, heads, deprels, texts, sentlens):
+    # heads and deprels may be on the GPU, so they are copied
+    # to the CPU all at once rather than one word at a time
+    if isinstance(heads, torch.Tensor):
+        heads = heads.tolist()
+    if isinstance(deprels, torch.Tensor):
+        deprels = deprels.tolist()
     sentlens = [x-1 for x in sentlens]
     deprels = [vocab.unmap(deps) for deps in deprels]
     states = states_from_heads(heads, deprels, texts, sentlens)
