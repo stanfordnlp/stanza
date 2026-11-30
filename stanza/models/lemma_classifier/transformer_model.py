@@ -47,6 +47,9 @@ class LemmaClassifierWithTransformer(LemmaClassifier):
             nn.Linear(64, output_dim)
         )
         self.bert_layer_mix = nn.Linear(2, 1, bias=False)
+        # the mix is added to a uniform average of the layers,
+        # so starting from zero starts from that average
+        nn.init.zeros_(self.bert_layer_mix.weight)
 
     def get_save_dict(self):
         save_dict = {

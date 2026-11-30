@@ -2,6 +2,7 @@ import glob
 import os
 
 import pytest
+import torch
 
 pytestmark = [pytest.mark.pipeline, pytest.mark.travis]
 
@@ -51,3 +52,11 @@ def test_train_transformer(tmp_path, pretrain_file):
 
     # test that loading the model works
     model = LemmaClassifier.load(save_name, None)
+
+def test_transformer_layer_mix_starts_at_zero():
+    """
+    The layer mix is added to the average of the layers, so a new model starts from that average
+    """
+    from stanza.models.lemma_classifier.transformer_model import LemmaClassifierWithTransformer
+    model = LemmaClassifierWithTransformer({}, 2, 'hf-internal-testing/tiny-bert', {"be": 0, "have": 1}, {"'s"}, {"AUX"})
+    assert torch.all(model.bert_layer_mix.weight == 0.0)
