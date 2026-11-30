@@ -1,0 +1,136 @@
+"""
+Read the logs of several depparse training runs and average their dev & test scores
+
+  python3 -m stanza.utils.depparse.grep_logs it_vit_transition_baseline.100*.out
+
+A finished run ends with lines such as
+
+  Parser score on it_vit file .../it_vit.dev.in.conllu: 90.13
+  Parser score on it_vit file .../it_vit.test.in.conllu: 90.61
+
+and those scores are averaged, separately for each treebank if there
+is more than one.  A file is counted as dev or test according to
+whether "dev" or "test" appears in its name.
+
+For a run which hasn't finished, the best dev score so far is
+reported from the "step N: ... dev_score = X" lines logged during
+training, including the best score from a checkpoint the run
+continued from.  Those runs are not included in the averages.
+"""
+
+import argparse
+from collections import defaultdict
+import os
+import re
+import statistics
+
+PARSER_SCORE_RE = re.compile(r"Parser score on (\S+) file (\S+): ([0-9.]+)\s*$")
+STEP_SCORE_RE = re.compile(r"step ([0-9]+): train_loss = [-0-9.e+naif]+, dev_score = ([0-9.]+)")
+CHECKPOINT_RE = re.compile(r"Continuing from checkpoint .* previously trained for ([0-9]+) steps, with a best dev score of ([0-9.]+)")
+
+def eval_split(eval_file):
+    """
+    Returns dev, test, or the name of the eval file if it doesn't look like either
+    """
+    basename = os.path.basename(eval_file)
+    if "dev" in basename:
+        return "dev"
+    if "test" in basename:
+        return "test"
+    return basename
+
+def read_log(filename):
+    """
+    Returns the final scores of the log and the progress of training
+
+    final scores: a map from (shorthand, split) to the last score logged for that split
+    best_dev: (score, step) of the best dev score logged during training, or None
+    last_step: the last step logged with a dev score or from a checkpoint, or None
+    """
+    final_scores = {}
+    best_dev = None
+    last_step = None
+    with open(filename, encoding="utf-8", errors="replace") as fin:
+        for line in fin:
+            if "Parser score" in line:
+                match = PARSER_SCORE_RE.search(line)
+                if match:
+                    shorthand, eval_file, score = match.groups()
+                    final_scores[(shorthand, eval_split(eval_file))] = float(score)
+            elif "dev_score" in line:
+                match = STEP_SCORE_RE.search(line)
+                if match:
+                    step = int(match.group(1))
+                    score = float(match.group(2)) * 100
+                    last_step = step
+                    if best_dev is None or score > best_dev[0]:
+                        best_dev = (score, step)
+            elif "Continuing from checkpoint" in line:
+                match = CHECKPOINT_RE.search(line)
+                if match:
+                    step = int(match.group(1))
+                    score = float(match.group(2)) * 100
+                    # the step of the best score isn't logged, only the step of the checkpoint
+                    if best_dev is None or score > best_dev[0]:
+                        best_dev = (score, None)
+                    if last_step is None or step > last_step:
+                        last_step = step
+    return final_scores, best_dev, last_step
+
+def format_best(best_dev, last_step):
+    if best_dev is None:
+        return "no result"
+    score, step = best_dev
+    if step is None:
+        text = "no result.  best dev so far %.2f (from a checkpoint)" % score
+    else:
+        text = "no result.  best dev so far %.2f at step %d" % (score, step)
+    if last_step is not None:
+        text += ", last step %d" % last_step
+    return text
+
+def summarize(scores):
+    """
+    Returns "avg (std, N runs)" for a list of scores
+    """
+    if len(scores) == 1:
+        return "%.2f  (1 run)" % scores[0]
+    return "%.2f  (std %.2f, %d runs)" % (statistics.mean(scores), statistics.stdev(scores), len(scores))
+
+def main():
+    parser = argparse.ArgumentParser(description="Average the final dev & test scores of depparse training logs")
+    parser.add_argument('filenames', nargs='+', help='Log files to read')
+    args = parser.parse_args()
+
+    # shorthand -> split -> list of scores
+    all_scores = defaultdict(lambda: defaultdict(list))
+    for filename in args.filenames:
+        final_scores, best_dev, last_step = read_log(filename)
+        if len(final_scores) == 0:
+            print("{}: {}".format(filename, format_best(best_dev, last_step)))
+            continue
+        shorthands = sorted(set(shorthand for shorthand, _ in final_scores))
+        pieces = []
+        for shorthand in shorthands:
+            splits = sorted(split for x, split in final_scores if x == shorthand)
+            # dev before test, then anything else
+            splits = sorted(splits, key=lambda x: (x != "dev", x != "test", x))
+            for split in splits:
+                score = final_scores[(shorthand, split)]
+                all_scores[shorthand][split].append(score)
+                pieces.append("%s %.2f" % (split, score))
+        if len(shorthands) > 1:
+            print("{}: {}  ({})".format(filename, "  ".join(pieces), ", ".join(shorthands)))
+        else:
+            print("{}: {}".format(filename, "  ".join(pieces)))
+
+    for shorthand in sorted(all_scores):
+        splits = sorted(all_scores[shorthand], key=lambda x: (x != "dev", x != "test", x))
+        for split in splits:
+            if len(all_scores) > 1:
+                print("Avg {} {}: {}".format(shorthand, split, summarize(all_scores[shorthand][split])))
+            else:
+                print("Avg {}: {}".format(split, summarize(all_scores[shorthand][split])))
+
+if __name__ == '__main__':
+    main()
