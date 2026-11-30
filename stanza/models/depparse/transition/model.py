@@ -10,7 +10,7 @@ from stanza.models.common.utils import build_nonlinearity, unsort
 from stanza.models.common.vocab import VOCAB_PREFIX_SIZE
 from stanza.models.depparse.model import BaseParser, EmbeddingParser
 from stanza.models.depparse.transition import dynamic_oracle
-from stanza.models.depparse.transition.state import state_from_text, states_from_data_batch, TransitionLSTMEmbedding, SubtreeLSTMEmbedding
+from stanza.models.depparse.transition.state import state_from_text, states_from_data_batch, BatchEmbeddings, TransitionLSTMEmbedding, SubtreeLSTMEmbedding
 from stanza.models.depparse.transition.transitions import Shift, Finalize, ProjectiveLeft, ProjectiveRight, NonprojectiveLeft, NonprojectiveRight
 
 # A few notes on some experiments crossvalidating the hyperparameters for this model
@@ -269,21 +269,127 @@ class TransitionParser(EmbeddingParser):
             return 2 + self.relation_to_id[transition.deprel]
         return 2 + len(self.relations) + self.relation_to_id[transition.deprel]
 
+    @staticmethod
+    def shared_batch_embeddings(states):
+        """
+        Returns the BatchEmbeddings shared by all of the states, or None if they don't share one
+        """
+        batch_embeddings = states[0].batch_embeddings
+        if batch_embeddings is None or any(state.batch_embeddings is not batch_embeddings for state in states):
+            return None
+        return batch_embeddings
+
+    def gather_word_embeddings(self, states, state_idxs, word_idxs):
+        """
+        Returns a tensor of the word embeddings of word_idxs[i] in states[state_idxs[i]]
+
+        All of the states from one batch share one flattened table of word embeddings,
+        so the rows can be gathered with a single index
+        """
+        batch_embeddings = self.shared_batch_embeddings(states)
+        if batch_embeddings is None:
+            return torch.stack([states[state_idx].word_embeddings[word_idx] for state_idx, word_idx in zip(state_idxs, word_idxs)], dim=0)
+        table = batch_embeddings.words
+        index = [states[state_idx].sentence_offset + word_idx for state_idx, word_idx in zip(state_idxs, word_idxs)]
+        return table[torch.tensor(index, dtype=torch.long, device=table.device)]
+
     def gather_subtree_embeddings(self, states, state_idxs, word_idxs):
         """
         Returns a tensor of the subtree embeddings of word_idxs[i] in states[state_idxs[i]]
         """
         if self.args['transition_subtree_combination'] is SubtreeCombination.NONE:
-            # the subtree embeddings are always the word embeddings,
-            # so we can index them all at once
-            # the word embeddings for all of the states are padded to the same length
-            word_embeddings = torch.stack([state.word_embeddings for state in states], dim=0)
-            sentence_len = word_embeddings.shape[1]
-            word_embeddings = word_embeddings.reshape(-1, word_embeddings.shape[2])
-            index = torch.tensor([state_idx * sentence_len + word_idx for state_idx, word_idx in zip(state_idxs, word_idxs)],
-                                 dtype=torch.long, device=word_embeddings.device)
-            return word_embeddings[index]
+            # the subtree embeddings are always the word embeddings
+            return self.gather_word_embeddings(states, state_idxs, word_idxs)
         return torch.stack([states[state_idx].subtree_embeddings[word_idx] for state_idx, word_idx in zip(state_idxs, word_idxs)], dim=0)
+
+    def add_partial_tree_start(self, num_states, stack_states, stack_embeddings):
+        """
+        Returns the stack LSTM inputs for num_states states
+
+        The states in stack_states use the corresponding row of stack_embeddings,
+        and the rest of the states, which have nothing on the stack, use partial_tree_start
+        """
+        if len(stack_states) == num_states:
+            return stack_embeddings
+        if len(stack_states) == 0:
+            return self.partial_tree_start.unsqueeze(0).expand(num_states, -1)
+        rows = [self.partial_tree_start] * num_states
+        for embedding, state_idx in zip(stack_embeddings, stack_states):
+            rows[state_idx] = embedding
+        return torch.stack(rows, dim=0)
+
+    def partial_tree_inputs(self, states, words):
+        """
+        The stack LSTM input for each state: the subtree embedding of words[i], or partial_tree_start if words[i] is None
+        """
+        stack_states = [state_idx for state_idx, word in enumerate(words) if word is not None]
+        stack_embeddings = None
+        if len(stack_states) > 0:
+            stack_embeddings = self.gather_subtree_embeddings(states, stack_states, [words[state_idx] for state_idx in stack_states])
+        return self.add_partial_tree_start(len(states), stack_states, stack_embeddings)
+
+    @staticmethod
+    def gather_lstm_states(entries, start_h, start_c):
+        """
+        Stacks the LSTM states in entries into num_layers x len(entries) x hidden h & c
+
+        Each entry is a TransitionLSTMEmbedding or SubtreeLSTMEmbedding,
+        or None to use start_h & start_c.  The entries come from a small
+        number of batched LSTM steps, so the rows are gathered from each of
+        those steps at once
+        """
+        groups = {}
+        start_positions = []
+        for position, entry in enumerate(entries):
+            if entry is None:
+                start_positions.append(position)
+                continue
+            group = groups.get(id(entry.h0))
+            if group is None:
+                group = (entry.h0, entry.c0, [], [])
+                groups[id(entry.h0)] = group
+            group[2].append(position)
+            group[3].append(entry.row)
+
+        if len(start_positions) == len(entries):
+            return (start_h.unsqueeze(1).expand(-1, len(entries), -1).contiguous(),
+                    start_c.unsqueeze(1).expand(-1, len(entries), -1).contiguous())
+
+        if len(groups) == 1 and len(start_positions) == 0:
+            h0, c0, positions, rows = next(iter(groups.values()))
+            if rows == list(range(h0.shape[1])):
+                # every row of the previous step, in order
+                return h0, c0
+
+        rows = [row for group in groups.values() for row in group[3]]
+        rows = torch.tensor(rows, dtype=torch.long, device=start_h.device)
+        pieces_h = []
+        pieces_c = []
+        order = []
+        offset = 0
+        for h0, c0, positions, group_rows in groups.values():
+            group_index = rows[offset:offset+len(group_rows)]
+            offset += len(group_rows)
+            pieces_h.append(h0.index_select(1, group_index))
+            pieces_c.append(c0.index_select(1, group_index))
+            order.extend(positions)
+        if len(start_positions) > 0:
+            pieces_h.append(start_h.unsqueeze(1).expand(-1, len(start_positions), -1))
+            pieces_c.append(start_c.unsqueeze(1).expand(-1, len(start_positions), -1))
+            order.extend(start_positions)
+        if len(pieces_h) == 1:
+            h, c = pieces_h[0], pieces_c[0]
+        else:
+            h = torch.cat(pieces_h, dim=1)
+            c = torch.cat(pieces_c, dim=1)
+        if order != list(range(len(entries))):
+            inverse = [0] * len(order)
+            for idx, position in enumerate(order):
+                inverse[position] = idx
+            inverse = torch.tensor(inverse, dtype=torch.long, device=h.device)
+            h = h.index_select(1, inverse)
+            c = c.index_select(1, inverse)
+        return h, c
 
     def forward(self, states):
         """
@@ -293,6 +399,64 @@ class TransitionParser(EmbeddingParser):
         and the h & c of the transition LSTM and partial tree LSTM
         """
         device = next(self.parameters()).device
+        num_states = len(states)
+
+        # collect the possible attachments for all of the states
+        # so that they can be scored in one batch
+        #   left attachments: the top of the stack is the dependent of any word 1..word_position
+        #   right attachments: any other head on the stack is a dependent of the top of the stack
+        # the output columns for each state are
+        #   0: Shift, 1: Finalize,
+        #   2..word_position+1: left attachments to words 1..word_position
+        #   then a right attachment for each head in current_heads[:-1]
+        left_states, left_words, left_cols, left_tops = [], [], [], []
+        right_states, right_words, right_cols, right_tops = [], [], [], []
+        left_offsets, right_offsets = [], []
+        output_lens = []
+        # the states which have attachments, and the word at the top of each of their stacks
+        top_states, top_words = [], []
+        for state_idx, state in enumerate(states):
+            if len(state.current_heads) <= 1:
+                left_offsets.append(None)
+                right_offsets.append(None)
+                output_lens.append(2)
+                continue
+            top_idx = len(top_states)
+            top_states.append(state_idx)
+            top_words.append(state.current_heads[-1])
+
+            left_offsets.append(len(left_words))
+            left_states.extend([state_idx] * state.word_position)
+            left_words.extend(range(1, state.word_position+1))
+            left_cols.extend(range(2, state.word_position+2))
+            left_tops.extend([top_idx] * state.word_position)
+
+            right_offsets.append(len(right_words))
+            num_right = len(state.current_heads) - 1
+            right_states.extend([state_idx] * num_right)
+            right_words.extend(head + 1 for head in state.current_heads[:-1])
+            right_cols.extend(range(state.word_position+2, state.word_position+2+num_right))
+            right_tops.extend([top_idx] * num_right)
+            output_lens.append(state.word_position + 2 + num_right)
+
+        # the words read by the stack LSTM, the word embeddings at the
+        # current word position, and the top of each stack with attachments
+        stack_words = [state.current_heads[-1] if len(state.subtree_lstm_embeddings) > 0 else None for state in states]
+        stack_states = [state_idx for state_idx, word in enumerate(stack_words) if word is not None]
+        stack_words = [stack_words[state_idx] for state_idx in stack_states]
+        position_words = [state.word_position for state in states]
+        if self.args['transition_subtree_combination'] is SubtreeCombination.NONE:
+            # these are all word embeddings, so they are gathered at once
+            rows = self.gather_word_embeddings(states,
+                                               stack_states + list(range(num_states)) + top_states,
+                                               stack_words + position_words + top_words)
+            stack_embeddings = rows[:len(stack_states)]
+            word_embeddings = rows[len(stack_states):len(stack_states)+num_states]
+            top_embeddings = rows[len(stack_states)+num_states:]
+        else:
+            stack_embeddings = self.gather_subtree_embeddings(states, stack_states, stack_words) if len(stack_states) > 0 else None
+            word_embeddings = self.gather_word_embeddings(states, range(num_states), position_words)
+            top_embeddings = self.gather_subtree_embeddings(states, top_states, top_words) if len(top_states) > 0 else None
 
         # first, we build the transition embeddings LSTM input
         # the states each keep track of the embeddings and most recent
@@ -306,84 +470,39 @@ class TransitionParser(EmbeddingParser):
         if not all(has_transitions):
             transition_embeddings = torch.stack([emb if has_transition else self.transition_start
                                                  for emb, has_transition in zip(transition_embeddings, has_transitions)], dim=0)
-        transition_h0 = torch.stack([state.transition_lstm_embeddings[-1].h0 if has_transition else self.transition_h0
-                                     for state, has_transition in zip(states, has_transitions)], dim=1)
-        transition_c0 = torch.stack([state.transition_lstm_embeddings[-1].c0 if has_transition else self.transition_c0
-                                     for state, has_transition in zip(states, has_transitions)], dim=1)
+        transition_h0, transition_c0 = self.gather_lstm_states([state.transition_lstm_embeddings[-1] if has_transition else None
+                                                                for state, has_transition in zip(states, has_transitions)],
+                                                               self.transition_h0, self.transition_c0)
         transition_embeddings, (transition_h0, transition_c0) = self.transition_lstm(transition_embeddings.unsqueeze(0), (transition_h0, transition_c0))
         transition_embeddings = transition_embeddings.squeeze(0)
 
-        partial_tree_embeddings = []
-        partial_tree_h0 = []
-        partial_tree_c0 = []
-        for state in states:
-            if len(state.subtree_lstm_embeddings) == 0:
-                partial_tree_embeddings.append(self.partial_tree_start)
-                partial_tree_h0.append(self.partial_tree_h0)
-                partial_tree_c0.append(self.partial_tree_c0)
-            else:
-                head = state.current_heads[-1]
-                partial_tree_embeddings.append(state.subtree_embeddings[head])
-                partial_tree_h0.append(state.subtree_lstm_embeddings[-1].h0)
-                partial_tree_c0.append(state.subtree_lstm_embeddings[-1].c0)
-        partial_tree_embeddings = torch.stack(partial_tree_embeddings, dim=0).unsqueeze(0)
-        partial_tree_h0 = torch.stack(partial_tree_h0, dim=1)
-        partial_tree_c0 = torch.stack(partial_tree_c0, dim=1)
-        partial_tree_embeddings, (partial_tree_h0, partial_tree_c0) = self.partial_tree_lstm(partial_tree_embeddings, (partial_tree_h0, partial_tree_c0))
+        # the stack LSTM reads the top of the stack, starting from the
+        # LSTM state after reading the rest of the stack
+        partial_tree_embeddings = self.add_partial_tree_start(num_states, stack_states, stack_embeddings)
+        partial_tree_h0, partial_tree_c0 = self.gather_lstm_states([state.subtree_lstm_embeddings[-1] if len(state.subtree_lstm_embeddings) > 0 else None
+                                                                    for state in states],
+                                                                   self.partial_tree_h0, self.partial_tree_c0)
+        partial_tree_embeddings, (partial_tree_h0, partial_tree_c0) = self.partial_tree_lstm(partial_tree_embeddings.unsqueeze(0), (partial_tree_h0, partial_tree_c0))
         partial_tree_embeddings = partial_tree_embeddings.squeeze(0)
 
-        word_embeddings = [state.word_embeddings[state.word_position] for state in states]
-        word_embeddings = torch.stack(word_embeddings)
         output_hx = torch.cat([transition_embeddings, partial_tree_embeddings, word_embeddings], dim=1)
         output_hx = self.word_output_layers(output_hx)
         # batch size x 2 - Shift or Finalize
         basic_output = self.output_basic(self.drop(self.nonlinearity(output_hx)))
 
-        # collect the possible attachments for all of the states
-        # so that they can be scored in one batch
-        #   left attachments: the top of the stack is the dependent of any word 1..word_position
-        #   right attachments: any other head on the stack is a dependent of the top of the stack
-        # the output columns for each state are
-        #   0: Shift, 1: Finalize,
-        #   2..word_position+1: left attachments to words 1..word_position
-        #   then a right attachment for each head in current_heads[:-1]
-        left_states, left_words, left_cols = [], [], []
-        right_states, right_words, right_cols = [], [], []
-        left_offsets, right_offsets = [], []
-        output_lens = []
-        for state_idx, state in enumerate(states):
-            if len(state.current_heads) <= 1:
-                left_offsets.append(None)
-                right_offsets.append(None)
-                output_lens.append(2)
-                continue
-            left_offsets.append(len(left_words))
-            left_states.extend([state_idx] * state.word_position)
-            left_words.extend(range(1, state.word_position+1))
-            left_cols.extend(range(2, state.word_position+2))
-
-            right_offsets.append(len(right_words))
-            num_right = len(state.current_heads) - 1
-            right_states.extend([state_idx] * num_right)
-            right_words.extend(head + 1 for head in state.current_heads[:-1])
-            right_cols.extend(range(state.word_position+2, state.word_position+2+num_right))
-            output_lens.append(state.word_position + 2 + num_right)
-
-        output = torch.cat([basic_output, basic_output.new_full((len(states), max(output_lens) - 2), float("-inf"))], dim=1)
+        output = torch.cat([basic_output, basic_output.new_full((num_states, max(output_lens) - 2), float("-inf"))], dim=1)
         left_deprels = None
         right_deprels = None
         if len(left_words) > 0:
             num_left = len(left_words)
-            num_right = len(right_words)
-            top_words = [states[state_idx].current_heads[-1] for state_idx in left_states + right_states]
-            subtree_embeddings = self.gather_subtree_embeddings(states,
-                                                                left_states + right_states + left_states + right_states,
-                                                                left_words + right_words + top_words)
-            dependents = subtree_embeddings[:num_left + num_right]
-            tops = subtree_embeddings[num_left + num_right:]
+            candidate_index = torch.tensor([left_states + right_states, left_cols + right_cols, left_tops + right_tops],
+                                           dtype=torch.long, device=device)
+            candidate_states, candidate_cols, candidate_tops = candidate_index
 
-            candidate_states = torch.tensor(left_states + right_states, dtype=torch.long, device=device)
-            candidate_cols = torch.tensor(left_cols + right_cols, dtype=torch.long, device=device)
+            dependents = self.gather_subtree_embeddings(states, left_states + right_states, left_words + right_words)
+            tops = top_embeddings[candidate_tops]
+            left_merged = self.merge_words_left(torch.cat([dependents[:num_left], tops[:num_left]], dim=1))
+            right_merged = self.merge_words_right(torch.cat([dependents[num_left:], tops[num_left:]], dim=1))
 
             # in addition to the current words, we also use the current transition and partial tree
             # LSTM outputs to determine the scores of each attachment (and possible dependency)
@@ -391,13 +510,11 @@ class TransitionParser(EmbeddingParser):
             attachment_input = torch.cat([transition_embeddings, partial_tree_embeddings], dim=1)
             attachment_input = attachment_input[candidate_states]
 
-            left_merged = self.merge_words_left(torch.cat([dependents[:num_left], tops[:num_left]], dim=1))
             left_arc_hx = torch.cat([attachment_input[:num_left], left_merged], dim=1)
             left_arc_hx = self.merge_output_left(left_arc_hx)
             left_output = self.output_left_transition(self.drop(self.nonlinearity(left_arc_hx))).squeeze(1)
             left_deprels = self.output_left_deprel(self.drop(self.nonlinearity(left_arc_hx)))
 
-            right_merged = self.merge_words_right(torch.cat([dependents[num_left:], tops[num_left:]], dim=1))
             right_arc_hx = torch.cat([attachment_input[num_left:], right_merged], dim=1)
             right_arc_hx = self.merge_output_right(right_arc_hx)
             right_output = self.output_right_transition(self.drop(self.nonlinearity(right_arc_hx))).squeeze(1)
@@ -560,8 +677,10 @@ class TransitionParser(EmbeddingParser):
             # (eg, if creating a partial tree updates the word embedding to a tree embedding)
             # in which case we would need to update the h0/c0 and convert the word embedding when doing the Shift
             if isinstance(state.transitions[-1], Shift):
-                state.subtree_lstm_embeddings.append(SubtreeLSTMEmbedding(partial_tree_h0[:, state_idx, :], partial_tree_c0[:, state_idx, :]))
-                state.subtree_embeddings[state.current_heads[-1]] = state.word_embeddings[state.current_heads[-1]]
+                state.subtree_lstm_embeddings.append(SubtreeLSTMEmbedding(partial_tree_h0, partial_tree_c0, state_idx))
+                if self.args['transition_subtree_combination'] is not SubtreeCombination.NONE:
+                    # with NONE, the subtree embeddings are read directly from the word embeddings
+                    state.subtree_embeddings[state.current_heads[-1]] = state.word_embeddings[state.current_heads[-1]]
             elif isinstance(state.transitions[-1], Finalize):
                 continue
             elif len(state.subtree_lstm_embeddings) < len(state.current_heads):
@@ -571,26 +690,16 @@ class TransitionParser(EmbeddingParser):
                 rebuild_states.append(state)
         states = rebuild_states
         while len(states) > 0:
-            partial_tree_embeddings = []
-            partial_tree_h0 = []
-            partial_tree_c0 = []
-            for state in states:
-                if len(state.subtree_lstm_embeddings) == 0:
-                    partial_tree_embeddings.append(self.partial_tree_start)
-                    partial_tree_h0.append(self.partial_tree_h0)
-                    partial_tree_c0.append(self.partial_tree_c0)
-                else:
-                    head = len(state.subtree_lstm_embeddings) - 1
-                    head = state.current_heads[head]
-                    partial_tree_embeddings.append(state.subtree_embeddings[head])
-                    partial_tree_h0.append(state.subtree_lstm_embeddings[-1].h0)
-                    partial_tree_c0.append(state.subtree_lstm_embeddings[-1].c0)
-            partial_tree_embeddings = torch.stack(partial_tree_embeddings, dim=0).unsqueeze(0)
-            partial_tree_h0 = torch.stack(partial_tree_h0, dim=1)
-            partial_tree_c0 = torch.stack(partial_tree_c0, dim=1)
-            partial_tree_embeddings, (partial_tree_h0, partial_tree_c0) = self.partial_tree_lstm(partial_tree_embeddings, (partial_tree_h0, partial_tree_c0))
+            # each state reads the next head on the stack after the ones
+            # it already has LSTM states for
+            partial_tree_embeddings = self.partial_tree_inputs(states, [state.current_heads[len(state.subtree_lstm_embeddings) - 1] if len(state.subtree_lstm_embeddings) > 0 else None
+                                                                        for state in states])
+            partial_tree_h0, partial_tree_c0 = self.gather_lstm_states([state.subtree_lstm_embeddings[-1] if len(state.subtree_lstm_embeddings) > 0 else None
+                                                                        for state in states],
+                                                                       self.partial_tree_h0, self.partial_tree_c0)
+            _, (partial_tree_h0, partial_tree_c0) = self.partial_tree_lstm(partial_tree_embeddings.unsqueeze(0), (partial_tree_h0, partial_tree_c0))
             for state_idx, state in enumerate(states):
-                state.subtree_lstm_embeddings.append(SubtreeLSTMEmbedding(partial_tree_h0[:, state_idx, :], partial_tree_c0[:, state_idx, :]))
+                state.subtree_lstm_embeddings.append(SubtreeLSTMEmbedding(partial_tree_h0, partial_tree_c0, state_idx))
             states = [state for state in states if len(state.subtree_lstm_embeddings) < len(state.current_heads)]
 
     def calculate_iteration_loss(self, states, gold_transitions, scores):
@@ -762,7 +871,7 @@ class TransitionParser(EmbeddingParser):
         states = [transition.apply(state) for state, transition in zip(states, transitions)]
         for state_idx, state in enumerate(states):
             # TODO: can this be moved into .apply()
-            state.transition_lstm_embeddings.append(TransitionLSTMEmbedding(transition_h0[:, state_idx, :], transition_c0[:, state_idx, :]))
+            state.transition_lstm_embeddings.append(TransitionLSTMEmbedding(transition_h0, transition_c0, state_idx))
         self.update_partial_tree_lstm(states, range(len(states)), partial_tree_h0, partial_tree_c0)
         return states
 
@@ -827,12 +936,17 @@ class TransitionParser(EmbeddingParser):
         else:
             states = [state_from_text(sentence) for sentence in text]
         updated_states = []
-        # TODO: list comprehension?
-        for state, lstm_output, sentlen in zip(states, lstm_outputs, sentlens):
+        # the states look up words in one flattened table for the whole batch
+        max_len = lstm_outputs.shape[1]
+        words = lstm_outputs.reshape(-1, lstm_outputs.shape[2])
+        batch_embeddings = BatchEmbeddings(words)
+        for state_idx, (state, lstm_output, sentlen) in enumerate(zip(states, lstm_outputs, sentlens)):
             # the sentences are all prepended with root
             # which is fine, since we need an embedding for word 0
             state = state._replace(word_embeddings=lstm_output,
-                                   subtree_embeddings={})
+                                   subtree_embeddings={},
+                                   batch_embeddings=batch_embeddings,
+                                   sentence_offset=state_idx * max_len)
             updated_states.append(state)
         return updated_states
 
@@ -925,7 +1039,7 @@ class EnsembleTransitionParser(BaseParser):
                 states = model.update_subtree_embeddings(states, transitions)
                 states = [transition.apply(state) for state, transition in zip(states, transitions)]
                 for state_idx, state in enumerate(states):
-                    state.transition_lstm_embeddings.append(TransitionLSTMEmbedding(transition_h0[:, state_idx, :], transition_c0[:, state_idx, :]))
+                    state.transition_lstm_embeddings.append(TransitionLSTMEmbedding(transition_h0, transition_c0, state_idx))
                 model.update_partial_tree_lstm(states, range(len(states)), partial_tree_h0, partial_tree_c0)
                 new_model_states.append(states)
             model_states = new_model_states

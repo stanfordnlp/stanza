@@ -13,16 +13,27 @@ import torch
 
 from stanza.models.depparse.transition.transitions import ProjectiveRight, NonprojectiveRight, ProjectiveLeft, NonprojectiveLeft, Shift, Finalize
 
-TransitionLSTMEmbedding = namedtuple('TransitionLSTMEmbedding', 'h0 c0')
-SubtreeLSTMEmbedding = namedtuple('SubtreeLSTMEmbedding', 'h0 c0')
+# h0 and c0 are the num_layers x batch x hidden outputs of one batched
+# LSTM step, and row is the column of this state in that batch.
+# Keeping the whole batch tensor rather than a slice for each state
+# means the next step can gather all of the states with one index
+TransitionLSTMEmbedding = namedtuple('TransitionLSTMEmbedding', 'h0 c0 row')
+SubtreeLSTMEmbedding = namedtuple('SubtreeLSTMEmbedding', 'h0 c0 row')
+
+# The word embeddings of a whole batch, flattened to (batch * max_len) x hidden
+BatchEmbeddings = namedtuple('BatchEmbeddings', 'words')
 
 # transitions and parsed_graph represent the current state of a parse
 # gold_graph and gold_sequence are gold, if that information exists
 # current_heads is a list of the word IDs for the heads of the subtrees
 # transition_lstm_embeddings is a list of the above TransitionLSTMEmbedding namedtuple - one per transition
+# batch_embeddings is the BatchEmbeddings for this state's batch,
+#   and sentence_offset is the row of this sentence's word 0 in those tensors
 State = namedtuple('State', ['transitions', 'parsed_graph', 'word_position', 'num_words', 'current_heads',
                              'gold_graph', 'gold_sequence', 'word_embeddings', 'subtree_embeddings',
-                             'transition_lstm_embeddings', 'subtree_lstm_embeddings'])
+                             'transition_lstm_embeddings', 'subtree_lstm_embeddings',
+                             'batch_embeddings', 'sentence_offset'],
+                   defaults=[None, None])
 
 def is_nonproj(gold_graph, node, pred):
     for middle in range(node+1, pred):
