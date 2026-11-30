@@ -30,6 +30,18 @@ def get_long_tensor(tokens_list, batch_size, pad_id=constant.PAD_ID):
         tokens[i, :len(s)] = torch.LongTensor(s)
     return tokens
 
+def get_long_tensor_deferred(values, device):
+    """
+    Returns a long tensor of values on device, without padding
+
+    A blocking copy from the CPU to the GPU synchronizes the GPU, so on
+    the GPU the values go through pinned memory with a non-blocking copy.
+    The copy finishes later, in order with the GPU operations which use it
+    """
+    if device.type == 'cuda':
+        return torch.tensor(values, dtype=torch.long, pin_memory=True).to(device, non_blocking=True)
+    return torch.tensor(values, dtype=torch.long, device=device)
+
 def get_float_tensor(features_list, batch_size):
     if features_list is None or features_list[0] is None:
         return None

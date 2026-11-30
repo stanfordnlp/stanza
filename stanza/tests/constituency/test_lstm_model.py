@@ -648,3 +648,26 @@ def test_no_legal_transitions(pretrain_file, monkeypatch):
     _, pred_trans, scores = model.weighted_choice(states)
     assert pred_trans == [None, None]
     assert scores.shape == (2,)
+
+def test_predict_legal_fallback(pretrain_file, monkeypatch):
+    """
+    predict should find the best legal transition, even if it is not one of the top few
+    """
+    model = build_model(pretrain_file, '--pattn_num_layers', '0', '--lattn_d_proj', '0')
+    model.eval()
+    states = test_parse_transitions.build_initial_state(model, 2)
+    with torch.no_grad():
+        predictions = model.forward(states)
+        _, pred_trans, scores = model.predict(states, is_legal=False)
+    assert [model.transitions[x] for x in torch.argmax(predictions, dim=1).tolist()] == pred_trans
+    assert torch.allclose(scores, torch.max(predictions, dim=1).values)
+
+    # only the worst transition for the first state is legal
+    worst = torch.argmin(predictions[0]).item()
+    legal = model.transitions[worst]
+    for transition_type in (parse_transitions.Shift, parse_transitions.OpenConstituent, parse_transitions.CloseConstituent):
+        monkeypatch.setattr(transition_type, "is_legal", lambda self, state, model: self == legal)
+    with torch.no_grad():
+        _, pred_trans, scores = model.predict(states)
+    assert pred_trans == [legal, legal]
+    assert torch.allclose(scores, predictions[:, worst])

@@ -1,8 +1,10 @@
 import pytest
+import torch
+
 import stanza
 
 from stanza.tests import *
-from stanza.models.common.data import get_augment_ratio, starts_with_initial_mark, INITIAL_INVERTED_PUNCT_MARKS
+from stanza.models.common.data import get_augment_ratio, get_long_tensor_deferred, starts_with_initial_mark, INITIAL_INVERTED_PUNCT_MARKS
 
 pytestmark = [pytest.mark.travis, pytest.mark.pipeline]
 
@@ -63,3 +65,26 @@ class TestStartsWithInitialMark:
 
     def test_default_marks_tuple(self):
         assert INITIAL_INVERTED_PUNCT_MARKS == ('¿', '¡')
+
+def test_get_long_tensor_deferred_cpu():
+    values = [3, 1, 4, 1, 5]
+    tensor = get_long_tensor_deferred(values, torch.device("cpu"))
+    assert tensor.dtype == torch.long
+    assert tensor.device.type == "cpu"
+    assert tensor.tolist() == values
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+def test_get_long_tensor_deferred_cuda():
+    """
+    The CUDA version uses a non-blocking copy from pinned memory
+    """
+    values = list(range(1000))
+    tensor = get_long_tensor_deferred(values, torch.device("cuda"))
+    assert tensor.dtype == torch.long
+    assert tensor.device.type == "cuda"
+    # using the tensor right away on the GPU should see the copied values
+    assert (tensor * 2).tolist() == [x * 2 for x in values]
+
+    nested = [[1, 2, 3], [4, 5, 6]]
+    tensor = get_long_tensor_deferred(nested, torch.device("cuda"))
+    assert tensor.tolist() == nested
