@@ -40,6 +40,7 @@ from torch.nn.utils.rnn import pack_padded_sequence
 from stanza.models.common.bert_embedding import extract_bert_embeddings
 from stanza.models.common.maxout_linear import MaxoutLinear
 from stanza.models.common.relative_attn import RelativeAttention
+from stanza.models.common.data import get_long_tensor_deferred
 from stanza.models.common.utils import attach_bert_model, build_nonlinearity, initialize_forget_gate_bias, unsort
 from stanza.models.common.vocab import PAD_ID, UNK_ID
 from stanza.models.constituency.base_model import BaseModel
@@ -211,6 +212,10 @@ class ConstituencyComposition(Enum):
     UNTIED_MAX            = 8
     KEY                   = 9
     UNTIED_KEY            = 10
+
+# predict copies this many of the best scoring transitions to the CPU
+# the best scoring transition is almost always legal
+PREDICT_TOP_K = 4
 
 class LSTMModel(BaseModel, nn.Module):
     def __init__(self, pt, forward_charlm, backward_charlm, bert_model, bert_tokenizer, force_bert_saved, peft_name, transitions, constituents, tags, words, rare_words, root_labels, constituent_opens, unary_limit, args):
@@ -752,14 +757,16 @@ class LSTMModel(BaseModel, nn.Module):
                 return idx
             return emb_vocab.unit2id(word.lower())
 
-        all_word_inputs = []
         all_word_labels = [[word.children[0].label for word in tagged_words]
                            for tagged_words in tagged_word_lists]
 
+        # the indices for every sentence are copied to the device at once
+        word_ids = []
+        delta_ids = []
+        tag_ids = []
         for sentence_idx, tagged_words in enumerate(tagged_word_lists):
             word_labels = all_word_labels[sentence_idx]
-            word_idx = torch.tensor([map_word(word.children[0].label) for word in tagged_words], device=device)
-            word_input = self.embedding(word_idx)
+            word_ids.extend(map_word(word.children[0].label) for word in tagged_words)
 
             # this occasionally learns UNK at train time
             if self.training:
@@ -767,21 +774,26 @@ class LSTMModel(BaseModel, nn.Module):
                                 for word in word_labels]
             else:
                 delta_labels = word_labels
-            delta_idx = torch.stack([self.delta_tensors[self.delta_word_map.get(word, UNK_ID)] for word in delta_labels])
-
-            delta_input = self.delta_embedding(delta_idx)
-            word_inputs = [word_input, delta_input]
+            delta_ids.extend(self.delta_word_map.get(word, UNK_ID) for word in delta_labels)
 
             if self.tag_embedding_dim > 0:
                 if self.training:
                     tag_labels = [None if random.random() < self.args['tag_unknown_frequency'] else word.label for word in tagged_words]
                 else:
                     tag_labels = [word.label for word in tagged_words]
-                tag_idx = torch.tensor([self.tag_map.get(tag, UNK_ID) for tag in tag_labels], device=device)
-                tag_input = self.tag_embedding(tag_idx)
-                word_inputs.append(tag_input)
+                tag_ids.extend(self.tag_map.get(tag, UNK_ID) for tag in tag_labels)
 
-            all_word_inputs.append(word_inputs)
+        sentence_lens = [len(tagged_words) for tagged_words in tagged_word_lists]
+        if self.tag_embedding_dim > 0:
+            all_ids = get_long_tensor_deferred([word_ids, delta_ids, tag_ids], device)
+        else:
+            all_ids = get_long_tensor_deferred([word_ids, delta_ids], device)
+        all_inputs = [torch.split(self.embedding(all_ids[0]), sentence_lens),
+                      torch.split(self.delta_embedding(all_ids[1]), sentence_lens)]
+        if self.tag_embedding_dim > 0:
+            all_inputs.append(torch.split(self.tag_embedding(all_ids[2]), sentence_lens))
+        # one list of [word, delta, tag] inputs per sentence
+        all_word_inputs = [list(word_inputs) for word_inputs in zip(*all_inputs)]
 
         if self.forward_charlm is not None:
             all_forward_chars = self.forward_charlm.build_char_representation(all_word_labels)
@@ -915,7 +927,7 @@ class LSTMModel(BaseModel, nn.Module):
     def dummy_constituents(self, dummy_list):
         constituents = []
         labels = [self.constituent_open_map[dummy.label] for dummy in dummy_list]
-        open_idx = torch.tensor(labels, device=self.word_zeros.device)
+        open_idx = get_long_tensor_deferred(labels, self.word_zeros.device)
         open_hx = self.dummy_embedding(open_idx)
         # the cx doesn't matter: the dummy will be discarded when building a new constituent
         constituents = [Constituent(dummy, hx.unsqueeze(0), None) for dummy, hx in zip(dummy_list, open_hx)]
@@ -995,10 +1007,9 @@ class LSTMModel(BaseModel, nn.Module):
 
             # which output group each child belongs to
             # e.g. groups of size [2, 3, 1] → [0, 0, 1, 1, 1, 2]
-            index = torch.repeat_interleave(
-                torch.arange(len(children_lists), device=flat_hx.device),
-                torch.tensor(group_sizes, device=flat_hx.device)
-            )
+            # built on the CPU: repeat_interleave on the GPU would
+            # need to sync to find the size of its output
+            index = get_long_tensor_deferred([group for group, size in enumerate(group_sizes) for _ in range(size)], flat_hx.device)
             index_expanded = index.unsqueeze(1).expand(-1, self.hidden_size)
 
             # amax over each group: (num_groups, hidden_size)
@@ -1142,8 +1153,7 @@ class LSTMModel(BaseModel, nn.Module):
 
         Significantly faster than doing one transition at a time.
         """
-        transition_idx = torch.tensor([self.transition_map[transition] for transition in transitions],
-                                      device=self.word_zeros.device)
+        transition_idx = get_long_tensor_deferred([self.transition_map[transition] for transition in transitions], self.word_zeros.device)
         transition_input = self.transition_embedding(transition_idx).unsqueeze(0)
         return self.transition_stack.push_states(transition_stacks, transitions, transition_input)
 
@@ -1197,25 +1207,42 @@ class LSTMModel(BaseModel, nn.Module):
         """
         predictions = self.forward(states)
         pred_max = torch.argmax(predictions, dim=1)
-        scores = torch.take_along_dim(predictions, pred_max.unsqueeze(1), dim=1)
-        pred_max = pred_max.detach().cpu()
+        scores = torch.take_along_dim(predictions, pred_max.unsqueeze(1), dim=1).squeeze(1)
+        if not is_legal:
+            pred_trans = [self.transitions[idx] for idx in pred_max.cpu().tolist()]
+            return predictions, pred_trans, scores
 
-        pred_trans = [self.transitions[pred_max[idx]] for idx in range(len(states))]
-        if is_legal:
-            for idx, (state, trans) in enumerate(zip(states, pred_trans)):
-                if not trans.is_legal(state, self):
-                    _, indices = predictions[idx, :].sort(descending=True)
-                    for index in indices:
-                        if self.transitions[index].is_legal(state, self):
-                            pred_trans[idx] = self.transitions[index]
-                            scores[idx] = predictions[idx, index]
-                            break
-                    else: # yeah, else on a for loop, deal with it
-                        # bulk_apply will mark this state as broken
-                        pred_trans[idx] = None
-                        scores[idx] = float("-inf")
+        # copy the best and the next few best transitions to the CPU in one transfer
+        top_k = min(PREDICT_TOP_K, predictions.shape[1])
+        candidates = torch.cat([pred_max.unsqueeze(1), torch.topk(predictions, top_k, dim=1).indices], dim=1).cpu().numpy()
 
-        return predictions, pred_trans, scores.squeeze(1)
+        pred_trans = []
+        chosen = []
+        broken = []
+        for idx, (state, state_candidates) in enumerate(zip(states, candidates)):
+            for index in state_candidates:
+                if self.transitions[index].is_legal(state, self):
+                    break
+            else:
+                # rarely needed: none of the top few transitions are legal
+                _, indices = predictions[idx, :].sort(descending=True)
+                for index in indices.cpu().tolist():
+                    if self.transitions[index].is_legal(state, self):
+                        break
+                else: # yeah, else on a for loop, deal with it
+                    # bulk_apply will mark this state as broken
+                    index = None
+                    broken.append(idx)
+            pred_trans.append(None if index is None else self.transitions[index])
+            chosen.append(0 if index is None else int(index))
+
+        if any(index != best for index, best in zip(chosen, candidates[:, 0])):
+            chosen = get_long_tensor_deferred(chosen, predictions.device)
+            scores = torch.take_along_dim(predictions, chosen.unsqueeze(1), dim=1).squeeze(1)
+        for idx in broken:
+            scores[idx] = float("-inf")
+
+        return predictions, pred_trans, scores
 
     def weighted_choice(self, states):
         """
@@ -1249,7 +1276,7 @@ class LSTMModel(BaseModel, nn.Module):
         """
         predictions = self.forward(states)
         transitions = [y.gold_sequence[y.num_transitions] for y in states]
-        indices = torch.tensor([self.transition_map[t] for t in transitions], device=predictions.device)
+        indices = get_long_tensor_deferred([self.transition_map[t] for t in transitions], predictions.device)
         scores = torch.take_along_dim(predictions, indices.unsqueeze(1), dim=1)
         return predictions, transitions, scores.squeeze(1)
 

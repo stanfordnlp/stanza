@@ -6,6 +6,7 @@ import torch
 from torch import nn
 from torch.nn.utils.rnn import pack_padded_sequence, pad_packed_sequence
 
+from stanza.models.common.data import get_long_tensor_deferred
 from stanza.models.common.utils import build_nonlinearity, unsort
 from stanza.models.common.vocab import VOCAB_PREFIX_SIZE
 from stanza.models.depparse.model import BaseParser, EmbeddingParser
@@ -105,17 +106,6 @@ class BatchStats(namedtuple("BatchStats", ['batch_loss', 'transitions_correct', 
             repairs = "Oracle repairs:\n  %s" % "\n  ".join("%s (%s): %d" % (x.name, x.value, y) for x, y in self.repairs_used.most_common())
             stats = "%s\n%s" % (stats, repairs)
         return stats
-
-def long_tensor(values, device):
-    """
-    Returns a long tensor of values on device
-
-    A blocking copy from the CPU to the GPU synchronizes the GPU, so on
-    the GPU the values go through pinned memory with a non-blocking copy
-    """
-    if device.type == 'cuda':
-        return torch.tensor(values, dtype=torch.long, pin_memory=True).to(device, non_blocking=True)
-    return torch.tensor(values, dtype=torch.long, device=device)
 
 # choose_transitions copies this many of the top scoring transitions to the CPU
 # the highest scoring transition is almost always legal
@@ -306,7 +296,7 @@ class TransitionParser(EmbeddingParser):
             return torch.stack([states[state_idx].word_embeddings[word_idx] for state_idx, word_idx in zip(state_idxs, word_idxs)], dim=0)
         table = batch_embeddings.words
         index = [states[state_idx].sentence_offset + word_idx for state_idx, word_idx in zip(state_idxs, word_idxs)]
-        return table[long_tensor(index, table.device)]
+        return table[get_long_tensor_deferred(index, table.device)]
 
     def gather_subtree_embeddings(self, states, state_idxs, word_idxs):
         """
@@ -334,7 +324,7 @@ class TransitionParser(EmbeddingParser):
             index = [states[state_idx].sentence_offset + word_idx for state_idx, word_idx in zip(state_idxs, word_idxs)]
             for idx in range(num_left, len(index)):
                 index[idx] += right_offset
-            return batch_embeddings.dependents[long_tensor(index, batch_embeddings.dependents.device)]
+            return batch_embeddings.dependents[get_long_tensor_deferred(index, batch_embeddings.dependents.device)]
         hidden_dim = self.args['hidden_dim'] * 2
         dependents = self.gather_subtree_embeddings(states, state_idxs, word_idxs)
         return torch.cat([nn.functional.linear(dependents[:num_left], self.merge_words_left.weight[:, :hidden_dim]),
@@ -400,7 +390,7 @@ class TransitionParser(EmbeddingParser):
                 return h0, c0
 
         rows = [row for group in groups.values() for row in group[3]]
-        rows = long_tensor(rows, start_h.device)
+        rows = get_long_tensor_deferred(rows, start_h.device)
         pieces_h = []
         pieces_c = []
         order = []
@@ -424,7 +414,7 @@ class TransitionParser(EmbeddingParser):
             inverse = [0] * len(order)
             for idx, position in enumerate(order):
                 inverse[position] = idx
-            inverse = long_tensor(inverse, h.device)
+            inverse = get_long_tensor_deferred(inverse, h.device)
             h = h.index_select(1, inverse)
             c = c.index_select(1, inverse)
         return h, c
@@ -505,7 +495,7 @@ class TransitionParser(EmbeddingParser):
         has_transitions = [len(state.transitions) > 0 for state in states]
         transition_ids = [self.transition_index(state.transitions[-1]) if has_transition else 0
                           for state, has_transition in zip(states, has_transitions)]
-        transition_embeddings = self.transition_embedding(long_tensor(transition_ids, device))
+        transition_embeddings = self.transition_embedding(get_long_tensor_deferred(transition_ids, device))
         if not all(has_transitions):
             transition_embeddings = torch.stack([emb if has_transition else self.transition_start
                                                  for emb, has_transition in zip(transition_embeddings, has_transitions)], dim=0)
@@ -534,7 +524,7 @@ class TransitionParser(EmbeddingParser):
         right_deprels = None
         if len(left_words) > 0:
             num_left = len(left_words)
-            candidate_index = long_tensor([left_states + right_states, left_cols + right_cols, left_tops + right_tops], device)
+            candidate_index = get_long_tensor_deferred([left_states + right_states, left_cols + right_cols, left_tops + right_tops], device)
             candidate_states, candidate_cols, candidate_tops = candidate_index
 
             # merge_words is a Linear over [dependent, top of stack]
@@ -785,7 +775,7 @@ class TransitionParser(EmbeddingParser):
         num_states = len(targets)
         num_left = len(left_rows)
         num_right = len(right_rows)
-        indices = long_tensor(targets + left_rows + right_rows + left_targets + right_targets, device)
+        indices = get_long_tensor_deferred(targets + left_rows + right_rows + left_targets + right_targets, device)
         targets = indices[:num_states]
         left_rows = indices[num_states:num_states+num_left]
         right_rows = indices[num_states+num_left:num_states+num_left+num_right]
