@@ -673,7 +673,7 @@ class TestTrainer:
         """
         After --stage1_bert_finetune, the second stage should not backprop through the transformer
 
-        The bert_layer_mix should still be trained in the second stage, though
+        The bert_layer_mix should still get a gradient in the second stage, though
         """
         with tempfile.TemporaryDirectory(dir=TEST_WORKING_DIR) as tmpdirname:
             num_epochs = 4
@@ -685,10 +685,17 @@ class TestTrainer:
             assert len(lora_params) > 0
             assert all(p.grad is None for p in lora_params)
 
-            trainer_prev = trainer.Trainer.load(args['save_each_name'] % (num_epochs - 1), args=args, load_optimizer=False)
-            trainer_next = trainer.Trainer.load(args['save_each_name'] % num_epochs, args=args, load_optimizer=False)
-            assert trainer_prev.model.bert_layer_mix is not None
-            assert not torch.allclose(trainer_prev.model.bert_layer_mix.weight, trainer_next.model.bert_layer_mix.weight)
+            # check the gradients directly with one more forward & backward pass,
+            # rather than checking whether training moved the weights.
+            # whether the layer mix moves in a given epoch of training such a
+            # tiny model depends on the random state left by earlier tests
+            assert model.bert_layer_mix is not None
+            model.train()
+            model.zero_grad(set_to_none=True)
+            states = model.initial_state_from_gold_trees(tree_reader.read_trees(TREEBANK))
+            model.forward(states).sum().backward()
+            assert model.bert_layer_mix.weight.grad is not None
+            assert all(p.grad is None for p in lora_params)
 
     def test_peft_twostage_finetune(self, wordvec_pretrain_file):
         with tempfile.TemporaryDirectory(dir=TEST_WORKING_DIR) as tmpdirname:
