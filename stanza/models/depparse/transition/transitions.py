@@ -77,7 +77,10 @@ class ProjectiveRight():
         state.parsed_graph.add_edge(state.current_heads[-2], state.current_heads[-1], deprel=self.deprel)
         state.transitions.append(self)
         state.current_heads.pop(-2)
-        state = state._replace(subtree_lstm_embeddings=state.subtree_lstm_embeddings[:-2])
+        # subtree_lstm_embeddings[i] is the stack LSTM state after
+        # reading heads[:i], which is unchanged for the remaining
+        # heads[:-1].  The new top is read in the next forward()
+        state = state._replace(subtree_lstm_embeddings=state.subtree_lstm_embeddings[:-1])
         return state
 
     def is_legal(self, state):
@@ -116,10 +119,10 @@ class NonprojectiveRight():
         # this is only legal to apply when the node being merged is a subtree head
         head_idx = state.current_heads.index(self.word_idx)
         state.current_heads.pop(head_idx)
-        if head_idx == 0:
-            state = state._replace(subtree_lstm_embeddings=[])
-        else:
-            state = state._replace(subtree_lstm_embeddings=state.subtree_lstm_embeddings[:head_idx-1])
+        # the stack LSTM states up to and including the one which read
+        # heads[:head_idx] are still valid.  the rest are recalculated
+        # in update_partial_tree_lstm
+        state = state._replace(subtree_lstm_embeddings=state.subtree_lstm_embeddings[:head_idx+1])
         return state
 
     def is_legal(self, state):
@@ -157,7 +160,9 @@ class ProjectiveLeft():
         state.parsed_graph.add_edge(state.current_heads[-1], state.current_heads[-2], deprel=self.deprel)
         state.transitions.append(self)
         state.current_heads.pop(-1)
-        state = state._replace(subtree_lstm_embeddings=state.subtree_lstm_embeddings[:-2])
+        # the remaining heads are unchanged up to the new top,
+        # which is read in the next forward()
+        state = state._replace(subtree_lstm_embeddings=state.subtree_lstm_embeddings[:-1])
         return state
 
     def is_legal(self, state):
@@ -206,10 +211,9 @@ class NonprojectiveLeft():
                 # there should only be one
                 break
         head_idx = state.current_heads.index(word_idx)
-        if head_idx == 0:
-            state = state._replace(subtree_lstm_embeddings=[])
-        else:
-            state = state._replace(subtree_lstm_embeddings=state.subtree_lstm_embeddings[:head_idx-1])
+        # word_idx's subtree, rooted at heads[head_idx], may have a new
+        # embedding.  everything before it on the stack is unchanged
+        state = state._replace(subtree_lstm_embeddings=state.subtree_lstm_embeddings[:head_idx+1])
         return state
 
     def is_legal(self, state):
