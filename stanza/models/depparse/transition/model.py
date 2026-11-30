@@ -302,6 +302,22 @@ class TransitionParser(EmbeddingParser):
             return self.gather_word_embeddings(states, state_idxs, word_idxs)
         return torch.stack([states[state_idx].subtree_embeddings[word_idx] for state_idx, word_idx in zip(state_idxs, word_idxs)], dim=0)
 
+    def dependent_projections(self, states, state_idxs, word_idxs, merge_words, field):
+        """
+        Returns the dependent half of merge_words applied to the subtree embeddings of word_idxs[i] in states[state_idxs[i]]
+
+        With NONE, the subtree embeddings are the word embeddings, so
+        build_initial_states computes this projection once for every
+        word in the batch, and field names which table to read
+        """
+        batch_embeddings = self.shared_batch_embeddings(states)
+        if batch_embeddings is not None and getattr(batch_embeddings, field) is not None:
+            table = getattr(batch_embeddings, field)
+            index = [states[state_idx].sentence_offset + word_idx for state_idx, word_idx in zip(state_idxs, word_idxs)]
+            return table[torch.tensor(index, dtype=torch.long, device=table.device)]
+        dependents = self.gather_subtree_embeddings(states, state_idxs, word_idxs)
+        return nn.functional.linear(dependents, merge_words.weight[:, :self.args['hidden_dim'] * 2])
+
     def add_partial_tree_start(self, num_states, stack_states, stack_embeddings):
         """
         Returns the stack LSTM inputs for num_states states
@@ -400,6 +416,7 @@ class TransitionParser(EmbeddingParser):
         """
         device = next(self.parameters()).device
         num_states = len(states)
+        hidden_dim = self.args['hidden_dim'] * 2
 
         # collect the possible attachments for all of the states
         # so that they can be scored in one batch
@@ -499,10 +516,14 @@ class TransitionParser(EmbeddingParser):
                                            dtype=torch.long, device=device)
             candidate_states, candidate_cols, candidate_tops = candidate_index
 
-            dependents = self.gather_subtree_embeddings(states, left_states + right_states, left_words + right_words)
-            tops = top_embeddings[candidate_tops]
-            left_merged = self.merge_words_left(torch.cat([dependents[:num_left], tops[:num_left]], dim=1))
-            right_merged = self.merge_words_right(torch.cat([dependents[num_left:], tops[num_left:]], dim=1))
+            # merge_words is a Linear over [dependent, top of stack]
+            # it is computed as the sum of the two halves of the Linear,
+            # so that the top of the stack half is only computed once per state,
+            # and with NONE the dependent half is only computed once per batch
+            left_merged = (self.dependent_projections(states, left_states, left_words, self.merge_words_left, 'left_dependents') +
+                           nn.functional.linear(top_embeddings, self.merge_words_left.weight[:, hidden_dim:], self.merge_words_left.bias)[candidate_tops[:num_left]])
+            right_merged = (self.dependent_projections(states, right_states, right_words, self.merge_words_right, 'right_dependents') +
+                            nn.functional.linear(top_embeddings, self.merge_words_right.weight[:, hidden_dim:], self.merge_words_right.bias)[candidate_tops[num_left:]])
 
             # in addition to the current words, we also use the current transition and partial tree
             # LSTM outputs to determine the scores of each attachment (and possible dependency)
@@ -939,7 +960,15 @@ class TransitionParser(EmbeddingParser):
         # the states look up words in one flattened table for the whole batch
         max_len = lstm_outputs.shape[1]
         words = lstm_outputs.reshape(-1, lstm_outputs.shape[2])
-        batch_embeddings = BatchEmbeddings(words)
+        left_dependents = None
+        right_dependents = None
+        if self.args['transition_subtree_combination'] is SubtreeCombination.NONE:
+            # the dependent half of merge_words only depends on the word,
+            # so it is calculated once here for every word in the batch
+            hidden_dim = self.args['hidden_dim'] * 2
+            left_dependents = nn.functional.linear(words, self.merge_words_left.weight[:, :hidden_dim])
+            right_dependents = nn.functional.linear(words, self.merge_words_right.weight[:, :hidden_dim])
+        batch_embeddings = BatchEmbeddings(words, left_dependents, right_dependents)
         for state_idx, (state, lstm_output, sentlen) in enumerate(zip(states, lstm_outputs, sentlens)):
             # the sentences are all prepended with root
             # which is fine, since we need an embedding for word 0

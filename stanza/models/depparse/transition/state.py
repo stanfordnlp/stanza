@@ -20,8 +20,10 @@ from stanza.models.depparse.transition.transitions import ProjectiveRight, Nonpr
 TransitionLSTMEmbedding = namedtuple('TransitionLSTMEmbedding', 'h0 c0 row')
 SubtreeLSTMEmbedding = namedtuple('SubtreeLSTMEmbedding', 'h0 c0 row')
 
-# The word embeddings of a whole batch, flattened to (batch * max_len) x hidden
-BatchEmbeddings = namedtuple('BatchEmbeddings', 'words')
+# The word embeddings of a whole batch, flattened to (batch * max_len) x hidden,
+# and, with the NONE subtree combination, the dependent halves of
+# merge_words_left and merge_words_right applied to every word
+BatchEmbeddings = namedtuple('BatchEmbeddings', 'words left_dependents right_dependents')
 
 # transitions and parsed_graph represent the current state of a parse
 # gold_graph and gold_sequence are gold, if that information exists
