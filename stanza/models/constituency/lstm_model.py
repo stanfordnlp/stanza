@@ -988,10 +988,10 @@ class LSTMModel(BaseModel, nn.Module):
             #lstm_cx = None
             group_sizes = [len(children) for children in children_lists]
 
-            # tree_hx per child is (1, hidden_size); squeeze to (hidden_size,)
-            # then cat to (total_children, hidden_size) — keep 2D with reshape
-            flat_hx = torch.stack(
-                [child.value.tree_hx.squeeze(0) for children in children_lists
+            # tree_hx per child is (1, hidden_size)
+            # cat to (total_children, hidden_size)
+            flat_hx = torch.cat(
+                [child.value.tree_hx for children in children_lists
                  for child in children],
                 dim=0
             )
@@ -1133,7 +1133,11 @@ class LSTMModel(BaseModel, nn.Module):
         # averaged over 5 trials, had the following loss in accuracy:
         # 150 epochs: 0.8971 to 0.8953
         # 200 epochs: 0.8985 to 0.8964
-        constituent_input = torch.stack([x.tree_hx[-1] for x in constituents], axis=0).unsqueeze(0)
+        if all(x.tree_hx.shape[0] == 1 for x in constituents):
+            # the usual case, with only one layer in the tree_hx
+            constituent_input = torch.cat([x.tree_hx for x in constituents], axis=0).unsqueeze(0)
+        else:
+            constituent_input = torch.stack([x.tree_hx[-1] for x in constituents], axis=0).unsqueeze(0)
         #constituent_input = constituent_input.unsqueeze(0)
         # the constituents are already Constituent(tree, tree_hx, tree_cx)
         return self.constituent_stack.push_states(constituent_stacks, constituents, constituent_input)
@@ -1176,13 +1180,13 @@ class LSTMModel(BaseModel, nn.Module):
         return shape: (num_states, num_transitions)
         """
         word_hx = torch.stack([state.get_word(state.word_position).hx for state in states])
-        transition_hx = torch.stack([self.transition_stack.output(state.transitions) for state in states])
+        transition_hx = self.transition_stack.outputs([state.transitions for state in states])
         # this .output() is the output of the constituent stack, not the
         # constituent itself
         # this way, we can, as an option, NOT include the constituents to the left
         # when building the current vector for a constituent
         # and the vector used for inference will still incorporate the entire LSTM
-        constituent_hx = torch.stack([self.constituent_stack.output(state.constituents) for state in states])
+        constituent_hx = self.constituent_stack.outputs([state.constituents for state in states])
 
         hx = torch.cat((word_hx, transition_hx, constituent_hx), axis=1)
         for idx, output_layer in enumerate(self.output_layers):
