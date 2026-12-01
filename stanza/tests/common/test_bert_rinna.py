@@ -14,7 +14,7 @@ import torch
 from tokenizers import Tokenizer, models, normalizers, pre_tokenizers, processors, decoders
 from transformers import PreTrainedTokenizerFast, RobertaConfig, RobertaModel
 
-from stanza.models.common.bert_embedding import cloned_feature, extract_bert_embeddings, tokenize_rinna
+from stanza.models.common.bert_embedding import PiecePooling, cloned_feature, extract_bert_embeddings, tokenize_rinna
 
 pytestmark = [pytest.mark.travis, pytest.mark.pipeline]
 
@@ -129,6 +129,29 @@ def test_extract_rinna(tokenizer, model, keep_endpoints):
     start = 0 if keep_endpoints else 1
     end = 10 if keep_endpoints else 9
     assert torch.allclose(features[0], expected[0, start:end], atol=1e-5)
+
+@pytest.mark.parametrize("keep_endpoints", [False, True])
+def test_rinna_pooling(tokenizer, model, keep_endpoints):
+    """
+    Piece pooling works with rinna: last matches the default, and max is the max over a word's pieces
+    """
+    sentences = [SENTENCE, ["英国外務", "大臣"]]
+    default = extract_bert_embeddings(RINNA, tokenizer, model, sentences, "cpu", keep_endpoints=keep_endpoints)
+    last = extract_bert_embeddings(RINNA, tokenizer, model, sentences, "cpu", keep_endpoints=keep_endpoints, piece_pooling=PiecePooling('last', 16))
+    for x, y in zip(default, last):
+        assert torch.allclose(x, y, atol=1e-6)
+
+    pooled = extract_bert_embeddings(RINNA, tokenizer, model, sentences, "cpu", keep_endpoints=keep_endpoints, piece_pooling=PiecePooling('max', 16))
+    tokenized = tokenize_rinna(tokenizer, sentences)
+    pieces = [pos for pos, word_id in enumerate(tokenized.word_ids(batch_index=1)) if word_id == 0]
+    assert len(pieces) == 2
+    ids = torch.tensor(tokenized['input_ids'])
+    mask = torch.tensor(tokenized['attention_mask'])
+    with torch.no_grad():
+        hidden = model(ids, attention_mask=mask, position_ids=torch.arange(ids.shape[1]).expand(ids.shape[0], -1), output_hidden_states=True).hidden_states
+    expected = cloned_feature(hidden)[1, pieces].max(dim=0).values
+    word_idx = 1 if keep_endpoints else 0
+    assert torch.allclose(pooled[1][word_idx], expected, atol=1e-5)
 
 def test_other_models_split_words(tokenizer, model):
     """
