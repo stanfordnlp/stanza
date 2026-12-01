@@ -171,6 +171,10 @@ def build_retagger(treebank, paths, args):
     charlm_args = build_charlm_args(short_language, charlm)
     base_args = base_args + charlm_args
 
+    # the same tagger retags each split, so it is loaded the first time
+    # it is needed and then kept for the rest of the splits
+    loaded_tagger = []
+
     def retag_dataset(tokenizer_dir, tokenizer_file, dest_dir, dest_file, short_name):
         original = f"{tokenizer_dir}/{short_name}.{tokenizer_file}.conllu"
         retagged = f"{dest_dir}/{short_name}.{dest_file}.conllu"
@@ -180,7 +184,11 @@ def build_retagger(treebank, paths, args):
         # fmt: on
         tagger_args = base_args + tagger_args
         logger.info("Running tagger to retag {} to {}\n  Args: {}".format(original, retagged, tagger_args))
-        tagger.main(tagger_args)
+        tagger_args = tagger.parse_args(tagger_args)
+        if not loaded_tagger:
+            loaded_tagger.extend(tagger.load_evaluation_trainer(tagger_args))
+        trainer, pretrain = loaded_tagger
+        tagger.evaluate_trainer(tagger_args, trainer, pretrain)
 
     return retag_dataset
 
