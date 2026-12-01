@@ -6,6 +6,7 @@ import argparse
 
 import pytest
 
+from stanza.tests import TEST_WORKING_DIR
 from stanza.utils.conll import CoNLL
 from stanza.utils.datasets import dataset_retagging
 from stanza.utils.datasets.dataset_retagging import Tags, add_retagging_args, build_postprocess
@@ -13,6 +14,10 @@ from stanza.utils.datasets.dataset_retagging import Tags, add_retagging_args, bu
 pytestmark = [pytest.mark.travis, pytest.mark.pipeline]
 
 SHORT_NAME = "en_test"
+
+@pytest.fixture(scope="module")
+def wordvec_pretrain_file():
+    return f'{TEST_WORKING_DIR}/in/tiny_emb.pt'
 
 SENTENCE = """
 # text = Cats sleep
@@ -140,3 +145,58 @@ def test_choose_resources_tagger_default(tmp_path):
     """
     resources = {"ta": {"pos": {"ttb_other": {}}}}
     assert dataset_retagging.choose_resources_tagger("ta", "ttb", resources, str(tmp_path)) == "ttb"
+
+def test_retagger_loads_tagger_once(monkeypatch, tmp_path, wordvec_pretrain_file):
+    """
+    Retag train, dev, and test with a real (tiny) tagger, loading it only once
+
+    The retagged files should match running the tagger separately on each split
+    """
+    from stanza.models import tagger
+    from stanza.tests.pos.test_tagger import TRAIN_DATA, DEV_DATA
+
+    train_file = tmp_path / "train.conllu"
+    dev_file = tmp_path / "dev.conllu"
+    train_file.write_text(TRAIN_DATA, encoding="utf-8")
+    dev_file.write_text(DEV_DATA, encoding="utf-8")
+    model_dir = tmp_path / "models"
+    tagger.main(["--wordvec_pretrain_file", wordvec_pretrain_file,
+                 "--train_file", str(train_file), "--eval_file", str(dev_file),
+                 "--output_file", str(tmp_path / "pred.conllu"),
+                 "--max_steps", "20", "--eval_interval", "10", "--augment_nopunct", "0.0",
+                 "--shorthand", "en_test", "--lang", "en",
+                 "--save_dir", str(model_dir), "--save_name", "test_tagger.pt"])
+    tagger_model = str(model_dir / "test_tagger.pt")
+
+    load_count = [0]
+    original_load = tagger.load_evaluation_trainer
+    def counting_load(args):
+        load_count[0] += 1
+        return original_load(args)
+    monkeypatch.setattr(tagger, "load_evaluation_trainer", counting_load)
+
+    args = parse_tag_method(["--predicted", "--tagger_model", tagger_model,
+                             "--wordvec_pretrain_file", wordvec_pretrain_file, "--no_charlm"])
+    args.save_dir = str(tmp_path / "unused")
+    retag_dataset = dataset_retagging.build_retagger("UD_English-Test", {}, args)
+
+    tokenizer_dir = tmp_path / "tokenize"
+    dest_dir = tmp_path / "dest"
+    expected_dir = tmp_path / "expected"
+    for directory in (tokenizer_dir, dest_dir, expected_dir):
+        directory.mkdir()
+    for split in ("train", "dev", "test"):
+        text = TRAIN_DATA if split == "train" else DEV_DATA
+        (tokenizer_dir / f"{SHORT_NAME}.{split}.gold.conllu").write_text(text, encoding="utf-8")
+        retag_dataset(str(tokenizer_dir), f"{split}.gold", str(dest_dir), f"{split}.in", SHORT_NAME)
+    assert load_count[0] == 1
+
+    for split in ("train", "dev", "test"):
+        expected = expected_dir / f"{split}.conllu"
+        tagger.main(["--mode", "predict", "--lang", "en", "--shorthand", SHORT_NAME, "--no_tag_breakdown",
+                     "--save_dir", str(model_dir), "--save_name", "test_tagger.pt",
+                     "--wordvec_pretrain_file", wordvec_pretrain_file,
+                     "--eval_file", str(tokenizer_dir / f"{SHORT_NAME}.{split}.gold.conllu"),
+                     "--output_file", str(expected)])
+        retagged = (dest_dir / f"{SHORT_NAME}.{split}.in.conllu").read_text(encoding="utf-8")
+        assert retagged == expected.read_text(encoding="utf-8")

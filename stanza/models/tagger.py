@@ -549,7 +549,12 @@ def train(args):
 
     return trainer, _
 
-def evaluate(args):
+def load_evaluation_trainer(args):
+    """
+    Loads the model and pretrain described by args, for use with evaluate_trainer
+
+    Returns trainer, pretrain
+    """
     # file paths
     model_file = model_file_name(args)
 
@@ -561,6 +566,10 @@ def evaluate(args):
     # load model
     logger.info("Loading model from: {}".format(model_file))
     trainer = Trainer(pretrain=pretrain, model_file=model_file, device=args['device'], args=load_args)
+    return trainer, pretrain
+
+def evaluate(args):
+    trainer, pretrain = load_evaluation_trainer(args)
     result_doc = evaluate_trainer(args, trainer, pretrain)
     return trainer, result_doc
 
