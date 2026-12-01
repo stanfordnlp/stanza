@@ -148,6 +148,34 @@ class TestTrainer:
             assert(transitions == trans2)
             assert all(isinstance(x, Transition) for x in trans2)
 
+    def test_save_load_bert_pooling(self, wordvec_pretrain_file):
+        """
+        The learned piece pooling is saved & loaded with the model
+        """
+        with tempfile.TemporaryDirectory(dir=TEST_WORKING_DIR) as tmpdirname:
+            tr = build_trainer(wordvec_pretrain_file, '--bert_model', 'hf-internal-testing/tiny-bert', '--bert_pooling', 'attn')
+            with torch.no_grad():
+                tr.model.bert_pooling.query.normal_()
+            filename = os.path.join(tmpdirname, "parser.pt")
+            tr.save(filename)
+
+            # loading without a device puts the model on the cpu,
+            # whereas the original may be on the gpu
+            tr2 = tr.load(filename)
+            assert tr2.model.args['bert_pooling'] == 'attn'
+            assert torch.equal(tr.model.bert_pooling.query.cpu(), tr2.model.bert_pooling.query.cpu())
+            assert torch.equal(tr.model.bert_pooling.last_bias.cpu(), tr2.model.bert_pooling.last_bias.cpu())
+
+    @pytest.mark.parametrize("bert_pooling", ["attn", "lstm"])
+    def test_train_bert_pooling(self, wordvec_pretrain_file, bert_pooling):
+        """
+        Train with a learned piece pooling, including the switch to the second stage
+        """
+        with tempfile.TemporaryDirectory(dir=TEST_WORKING_DIR) as tmpdirname:
+            args = ['--bert_model', 'hf-internal-testing/tiny-bert', '--bert_pooling', bert_pooling]
+            args, trained_model = self.run_train_test(wordvec_pretrain_file, tmpdirname, num_epochs=4, extra_args=args)
+            assert trained_model.model.bert_pooling.method == bert_pooling
+
     def test_relearn_structure(self, wordvec_pretrain_file):
         """
         Test that starting a trainer with --relearn_structure copies the old model

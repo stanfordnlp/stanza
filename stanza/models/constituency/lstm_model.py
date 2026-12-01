@@ -37,7 +37,7 @@ import torch
 import torch.nn as nn
 from torch.nn.utils.rnn import pack_padded_sequence
 
-from stanza.models.common.bert_embedding import extract_bert_embeddings
+from stanza.models.common.bert_embedding import PiecePooling, extract_bert_embeddings
 from stanza.models.common.maxout_linear import MaxoutLinear
 from stanza.models.common.relative_attn import RelativeAttention
 from stanza.models.common.data import get_long_tensor_deferred
@@ -361,6 +361,7 @@ class LSTMModel(BaseModel, nn.Module):
         # whether the optimizer is currently training the transformer
         self.bert_finetuning = self.args['bert_finetune'] or self.args['stage1_bert_finetune']
 
+        self.bert_pooling = None
         if bert_model is not None:
             if bert_tokenizer is None:
                 raise ValueError("Cannot have a bert model without a tokenizer")
@@ -378,6 +379,12 @@ class LSTMModel(BaseModel, nn.Module):
                 # an average of layers 2, 3, 4 will be used
                 # (for historic reasons)
                 self.bert_layer_mix = None
+            # models saved before --bert_pooling used the last piece
+            bert_pooling = self.args.get('bert_pooling', 'last')
+            if bert_pooling == 'last':
+                self.bert_pooling = None
+            else:
+                self.bert_pooling = PiecePooling(bert_pooling, self.bert_dim)
             self.word_input_size = self.word_input_size + self.bert_dim
 
         self.partitioned_transformer_module = None
@@ -822,7 +829,8 @@ class LSTMModel(BaseModel, nn.Module):
                                                       keep_endpoints=self.sentence_boundary_vectors is not SentenceBoundary.NONE,
                                                       detach=not self.bert_finetuning or not self.training,
                                                       bert_layer_mix=self.bert_layer_mix if self.bert_layer_mix is not None else None,
-                                                      peft_name=self.peft_name)
+                                                      peft_name=self.peft_name,
+                                                      piece_pooling=self.bert_pooling)
 
             all_word_inputs = [torch.cat((x, y), axis=1) for x, y in zip(all_word_inputs, bert_embeddings)]
 

@@ -6,7 +6,118 @@ import torch.nn as nn
 import torch.nn.functional as F
 from torch.nn.utils.rnn import pad_packed_sequence, pack_padded_sequence, pack_sequence, PackedSequence
 
+from stanza.models.common.data import get_long_tensor_deferred
+
 logger = logging.getLogger('stanza')
+
+PIECE_POOLING_METHODS = ('last', 'first', 'max', 'attn', 'lstm')
+
+# the attention pooling starts with this much extra score on the last piece,
+# so that it starts out close to using the last piece only:
+#   e^4 / (1 + e^4) = 0.98 of the weight for a word with two pieces
+ATTN_POOLING_LAST_BIAS = 4.0
+
+class PiecePooling(nn.Module):
+    """
+    Combines the transformer vectors for each word's pieces into one vector
+
+      last:  the last piece, as when no PiecePooling is used
+      first: the first piece
+      max:   the max of each dimension over the pieces
+      attn:  a weighted sum of the pieces.  The weights are a softmax
+             of a learned query vector dotted with each piece, plus a
+             learned bias for the last piece.  The bias starts high
+             enough that this starts out close to "last"
+      lstm:  the last piece, plus a learned projection of a small
+             BiLSTM run over the pieces.  The projection starts at 0,
+             so this starts out exactly the same as "last"
+
+    Single piece words are left unchanged by every method except lstm
+    """
+    def __init__(self, method, hidden_size):
+        super().__init__()
+        if method not in PIECE_POOLING_METHODS:
+            raise ValueError("Unknown piece pooling method %s" % method)
+        self.method = method
+        if method == 'attn':
+            self.query = nn.Parameter(torch.zeros(hidden_size))
+            self.last_bias = nn.Parameter(torch.tensor(ATTN_POOLING_LAST_BIAS))
+        elif method == 'lstm':
+            lstm_size = max(hidden_size // 2, 1)
+            self.lstm = nn.LSTM(hidden_size, lstm_size, batch_first=True, bidirectional=True)
+            self.output = nn.Linear(lstm_size * 2, hidden_size)
+            nn.init.zeros_(self.output.weight)
+            nn.init.zeros_(self.output.bias)
+
+    def forward(self, features, word_pieces):
+        """
+        features: B x P x H transformer output for a batch of sentences
+        word_pieces: for each sentence, a list of the piece positions of each word
+
+        Returns a list of W x H tensors, one per sentence
+        """
+        batch_size, num_pieces, hidden_size = features.shape
+        flat = features.reshape(batch_size * num_pieces, hidden_size)
+        lengths = [len(pieces) for sentence in word_pieces for pieces in sentence]
+        if len(lengths) == 0:
+            return [features.new_zeros((0, hidden_size)) for _ in word_pieces]
+        max_len = max(lengths)
+        # pad each word by repeating its last piece, so the last column
+        # is always the last piece, and padding doesn't change the max
+        index = [sentence_idx * num_pieces + piece
+                 for sentence_idx, sentence in enumerate(word_pieces)
+                 for pieces in sentence
+                 for piece in pieces + [pieces[-1]] * (max_len - len(pieces))]
+        num_index = len(index)
+        all_indices = get_long_tensor_deferred(index + lengths, features.device)
+        index = all_indices[:num_index].view(len(lengths), max_len)
+        # W x M x H
+        gathered = flat[index]
+
+        if self.method == 'last':
+            pooled = gathered[:, -1, :]
+        elif self.method == 'first':
+            pooled = gathered[:, 0, :]
+        elif self.method == 'max':
+            pooled = gathered.max(dim=1).values
+        elif self.method == 'attn':
+            length_tensor = all_indices[num_index:]
+            positions = torch.arange(max_len, device=features.device).unsqueeze(0)
+            # the padding repeats the last piece, so only count the real one
+            mask = positions < length_tensor.unsqueeze(1)
+            is_last = positions == (length_tensor.unsqueeze(1) - 1)
+            scores = torch.matmul(gathered, self.query) + self.last_bias * is_last
+            scores = scores.masked_fill(~mask, float("-inf"))
+            weights = torch.softmax(scores, dim=1)
+            pooled = torch.sum(weights.unsqueeze(2) * gathered, dim=1)
+        elif self.method == 'lstm':
+            packed = pack_padded_sequence(gathered, lengths, batch_first=True, enforce_sorted=False)
+            _, (hx, _) = self.lstm(packed)
+            # hx is 2 x W x lstm_size: the final forward & backward states
+            lstm_out = torch.cat([hx[0], hx[1]], dim=1)
+            pooled = gathered[:, -1, :] + self.output(lstm_out)
+        else:
+            raise AssertionError("Unhandled piece pooling method %s" % self.method)
+
+        return list(torch.split(pooled, [len(sentence) for sentence in word_pieces]))
+
+def build_word_pieces(sentence, word_ids, keep_endpoints):
+    """
+    Return the list of transformer piece positions for each word in the sentence
+
+    If keep_endpoints, the start and end tokens are included as the
+    first and last "words", matching convert_to_position_list
+    """
+    word_pieces = [[] for _ in sentence]
+    for pos, word_id in enumerate(word_ids):
+        if word_id is not None:
+            word_pieces[word_id].append(pos)
+    if any(len(pieces) == 0 for pieces in word_pieces):
+        raise ValueError("Word with no transformer pieces in sentence: %s" % sentence)
+    if keep_endpoints:
+        end = word_pieces[-1][-1] + 1 if len(word_pieces) > 0 else 1
+        word_pieces = [[0]] + word_pieces + [[end]]
+    return word_pieces
 
 BERT_ARGS = {
     "vinai/phobert-base": { "use_fast": True },
@@ -500,7 +611,7 @@ def convert_to_position_list(sentence, offsets):
             break
     return list_offsets
 
-def extract_base_embeddings(model_name, tokenizer, model, data, device, keep_endpoints, detach, bert_layer_mix):
+def extract_base_embeddings(model_name, tokenizer, model, data, device, keep_endpoints, detach, bert_layer_mix, piece_pooling=None):
     #add add_prefix_space = True for RoBerTa-- error if not
     # using attention masks makes contextual embeddings much more useful for downstream tasks
     tokenized = tokenizer(data, padding="longest", is_split_into_words=True, return_offsets_mapping=False, return_attention_mask=True)
@@ -531,6 +642,16 @@ def extract_base_embeddings(model_name, tokenizer, model, data, device, keep_end
         raise ValueError("OOPS, hit None when preparing to use transformer at idx {}\ndata[idx]: {}\nlist_offsets[idx]: {}\ntokenizer output: {}".format(idx, data[idx], list_offsets[idx], tokenized))
 
 
+    if piece_pooling is not None:
+        word_pieces = [build_word_pieces(data[idx], tokenized.word_ids(batch_index=idx), keep_endpoints) for idx in range(len(data))]
+        processed = []
+        for i in range(int(math.ceil(len(data)/128))):
+            attention_tensor = torch.tensor(tokenized['attention_mask'][128*i:128*i+128], device=device)
+            id_tensor = torch.tensor(tokenized['input_ids'][128*i:128*i+128], device=device)
+            features = build_cloned_features(model, tokenizer, attention_tensor, id_tensor, detach, bert_layer_mix, device)
+            processed += piece_pooling(features, word_pieces[128*i:128*i+128])
+        return processed
+
     features = []
     for i in range(int(math.ceil(len(data)/128))):
         attention_tensor = torch.tensor(tokenized['attention_mask'][128*i:128*i+128], device=device)
@@ -548,12 +669,15 @@ def extract_base_embeddings(model_name, tokenizer, model, data, device, keep_end
 
     return processed
 
-def extract_bert_embeddings(model_name, tokenizer, model, data, device, keep_endpoints, detach=True, bert_layer_mix=None, peft_name=None):
+def extract_bert_embeddings(model_name, tokenizer, model, data, device, keep_endpoints, detach=True, bert_layer_mix=None, peft_name=None, piece_pooling=None):
     """
     Extract transformer embeddings using a generic roberta extraction
 
     data: list of list of string (the text tokens)
     bert_layer_mix: how to average the final layers.  If None, the average of -2, -3, -4 is returned
+    piece_pooling: a PiecePooling which combines the pieces of each word.
+      If None, the last piece of each word is used.
+      Only implemented for the generic extraction, not phobert, bart, xlnet, or llama
     """
     # TODO: can maybe cache this value for a model and save some time
     # TODO: too bad it isn't thread safe, but then again, who does?
@@ -563,6 +687,9 @@ def extract_bert_embeddings(model_name, tokenizer, model, data, device, keep_end
     else:
         model.enable_adapters()
         model.set_adapter(peft_name)
+
+    if piece_pooling is not None and (model_name.startswith("vinai/phobert") or 'bart' in model_name or "xlnet" in model_name or "LLaMA" in model_name):
+        raise ValueError("Piece pooling is not implemented for %s" % model_name)
 
     if model_name.startswith("vinai/phobert"):
         return extract_phobert_embeddings(model_name, tokenizer, model, data, device, keep_endpoints, detach, bert_layer_mix)
@@ -581,5 +708,5 @@ def extract_bert_embeddings(model_name, tokenizer, model, data, device, keep_end
     if "LLaMA" in model_name:
         return extract_llama_embeddings(model_name, tokenizer, model, data, device, keep_endpoints, detach, bert_layer_mix)
 
-    return extract_base_embeddings(model_name, tokenizer, model, data, device, keep_endpoints, detach, bert_layer_mix)
+    return extract_base_embeddings(model_name, tokenizer, model, data, device, keep_endpoints, detach, bert_layer_mix, piece_pooling)
 
