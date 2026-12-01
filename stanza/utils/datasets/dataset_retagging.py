@@ -7,7 +7,7 @@ logger = logging.getLogger('stanza')
 
 from stanza.models import tagger
 from stanza.models.common.constant import treebank_to_short_name
-from stanza.resources.common import download, DEFAULT_MODEL_DIR, UnknownLanguageError
+from stanza.resources.common import download, download_resources_json, load_resources_json, DEFAULT_MODEL_DIR, UnknownLanguageError
 from stanza.resources.default_packages import default_charlms, pos_charlms
 from stanza.resources.default_packages import TRANSFORMERS, TRANSFORMER_NICKNAMES
 from stanza.utils.datasets.prepare_tokenizer_treebank import copy_conllu_file
@@ -55,6 +55,40 @@ def add_retagging_args(parser, default_tag_method):
                         help="Don't try to automatically download a tagger for retagging the dependencies.  Will fail to make silver tags if there is no tagger model to be found")
     add_charlm_args(parser)
 
+def resources_tagger_names(short_language, dataset):
+    """
+    Names of the taggers for dataset in the resources, most accurate first
+
+    The tagger using the language's default transformer, then the charlm,
+    nocharlm, and nopretrain taggers.  The plain dataset name comes last:
+    if the resources have a package for the dataset, they resolve it to
+    the default tagger for that dataset
+    """
+    names = []
+    nickname = TRANSFORMER_NICKNAMES.get(TRANSFORMERS.get(short_language))
+    if nickname is not None:
+        names.append("%s_%s" % (dataset, nickname))
+    names.append("%s_charlm" % dataset)
+    names.append("%s_nocharlm" % dataset)
+    names.append("%s_nopretrain" % dataset)
+    names.append(dataset)
+    return names
+
+def choose_resources_tagger(short_language, dataset, resources, model_dir):
+    """
+    Returns the name of the most accurate tagger for dataset which is
+    either already in model_dir or listed in the resources
+
+    resources is the parsed resources.json
+    """
+    available = resources.get(short_language, {}).get('pos', {})
+    names = resources_tagger_names(short_language, dataset)
+    for name in names[:-1]:
+        if os.path.exists(os.path.join(model_dir, short_language, "pos", name + ".pt")) or name in available:
+            return name
+    # let download resolve the dataset to its default tagger, if the resources have a package for it
+    return names[-1]
+
 def choose_tagger_model(short_language, dataset, tagger_model, args):
     """
     Preferentially chooses a retrained tagger model, but tries to download one if that doesn't exist
@@ -84,11 +118,17 @@ def choose_tagger_model(short_language, dataset, tagger_model, args):
         return None
 
     # TODO: just create a Pipeline for the retagging instead?
-    pos_path = os.path.join(DEFAULT_MODEL_DIR, short_language, "pos", dataset + ".pt")
+    download_resources_json(DEFAULT_MODEL_DIR)
+    resources = load_resources_json(DEFAULT_MODEL_DIR)
+    if short_language in resources and 'alias' in resources[short_language]:
+        short_language = resources[short_language]['alias']
+    name = choose_resources_tagger(short_language, dataset, resources, DEFAULT_MODEL_DIR)
+    logger.info("No tagger for %s_%s in %s.  Using %s from the Stanza resources", short_language, dataset, args.save_dir, name)
+    pos_path = os.path.join(DEFAULT_MODEL_DIR, short_language, "pos", name + ".pt")
     if os.path.exists(pos_path):
         return pos_path
     try:
-        download_list = download(lang=short_language, package=None, processors={"pos": dataset})
+        download_list = download(lang=short_language, package=None, processors={"pos": name}, download_json=False)
     except UnknownLanguageError as e:
         raise FileNotFoundError("The language %s appears to be a language new to Stanza.  Unfortunately, that means there are no taggers available for retagging the dataset.  Furthermore, there are no tagger models for this language found in %s.  You can specify a different directory for already trained tagger models with --save_dir, specify an exact tagger model name with --tagger_model, or use gold tags with --gold" % (short_language, args.save_dir)) from e
     for processor, name in download_list:

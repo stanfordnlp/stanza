@@ -92,3 +92,51 @@ def test_script_defaults():
         parser = argparse.ArgumentParser()
         module.add_specific_args(parser)
         assert parser.parse_args([]).tag_method is expected
+
+def test_resources_tagger_names():
+    # ta has a default transformer, muril-large-cased
+    assert dataset_retagging.resources_tagger_names("ta", "ttb") == ["ttb_muril-large-cased", "ttb_charlm", "ttb_nocharlm", "ttb_nopretrain", "ttb"]
+    # a language with no default transformer doesn't look for a transformer tagger
+    assert dataset_retagging.resources_tagger_names("xyz", "test") == ["test_charlm", "test_nocharlm", "test_nopretrain", "test"]
+
+def write_resources_tagger(model_dir, lang, name):
+    pos_dir = model_dir / lang / "pos"
+    pos_dir.mkdir(parents=True, exist_ok=True)
+    (pos_dir / (name + ".pt")).write_text("", encoding="utf-8")
+
+def test_choose_resources_tagger_downloaded(tmp_path):
+    """
+    A transformer tagger which is already downloaded is chosen over the default nocharlm tagger
+    """
+    write_resources_tagger(tmp_path, "ta", "ttb_nocharlm")
+    write_resources_tagger(tmp_path, "ta", "ttb_muril-large-cased")
+    assert dataset_retagging.choose_resources_tagger("ta", "ttb", {}, str(tmp_path)) == "ttb_muril-large-cased"
+
+def test_choose_resources_tagger_available(tmp_path):
+    """
+    A tagger listed in the resources is chosen over a less accurate one already downloaded
+    """
+    write_resources_tagger(tmp_path, "ta", "ttb_nocharlm")
+    resources = {"ta": {"pos": {"ttb_nocharlm": {}, "ttb_muril-large-cased": {}}}}
+    assert dataset_retagging.choose_resources_tagger("ta", "ttb", resources, str(tmp_path)) == "ttb_muril-large-cased"
+
+    resources = {"fi": {"pos": {"tdt_charlm": {}, "tdt_nocharlm": {}}}}
+    assert dataset_retagging.choose_resources_tagger("fi", "tdt", resources, str(tmp_path)) == "tdt_charlm"
+
+def test_choose_resources_tagger_no_charlm(tmp_path):
+    """
+    Without a transformer or charlm tagger, the nocharlm tagger is chosen, then the nopretrain tagger
+    """
+    resources = {"ta": {"pos": {"ttb_nocharlm": {}, "ttb_nopretrain": {}}}}
+    assert dataset_retagging.choose_resources_tagger("ta", "ttb", resources, str(tmp_path)) == "ttb_nocharlm"
+
+    # a dataset with only a nopretrain tagger, and no package of its own in the resources
+    resources = {"orv": {"pos": {"torot_nopretrain": {}}}}
+    assert dataset_retagging.choose_resources_tagger("orv", "torot", resources, str(tmp_path)) == "torot_nopretrain"
+
+def test_choose_resources_tagger_default(tmp_path):
+    """
+    With no tagger found by name, the dataset name is used so the resources can pick the default
+    """
+    resources = {"ta": {"pos": {"ttb_other": {}}}}
+    assert dataset_retagging.choose_resources_tagger("ta", "ttb", resources, str(tmp_path)) == "ttb"
