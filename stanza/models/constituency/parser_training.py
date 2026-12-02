@@ -32,9 +32,8 @@ from stanza.server.parser_eval import EvaluateParser, ParseResult
 from stanza.utils.constituency import condense_output_layers
 from stanza.utils.get_tqdm import get_tqdm
 
-tqdm = get_tqdm()
-
 tlogger = logging.getLogger('stanza.constituency.trainer')
+tqdm = get_tqdm(tlogger)
 
 TrainItem = namedtuple("TrainItem", ['tree', 'gold_sequence', 'preterminals'])
 
