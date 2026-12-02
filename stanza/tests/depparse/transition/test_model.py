@@ -137,3 +137,19 @@ def test_forward_attachment_words(transition_model):
         assert word in heads[:-1]
         assert used_words(scores.output_hx[0, col]) == {word, top}
         assert used_words(scores.right_deprels[scores.right_offsets[0] + row].sum()) == {word, top}
+
+def test_apply_merge_output(transition_model):
+    """
+    Without dropout, apply_merge_output is the same as merge_output on the concatenated input
+    """
+    torch.manual_seed(1234)
+    model = transition_model
+    num_states = 3
+    attachment_dim = model.merge_hidden_dim - model.merge_words_output_dim
+    attachment_input = torch.randn(num_states, attachment_dim)
+    candidate_states = torch.tensor([0, 0, 1, 2, 2, 2])
+    merged = torch.randn(len(candidate_states), model.merge_words_output_dim)
+    for merge_output in (model.merge_output_left, model.merge_output_right):
+        expected = merge_output(torch.cat([attachment_input[candidate_states], merged], dim=1))
+        result = model.apply_merge_output(merge_output, attachment_input, candidate_states, merged)
+        assert torch.allclose(expected, result, atol=1e-6)

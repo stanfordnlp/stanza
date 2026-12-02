@@ -482,6 +482,24 @@ class TransitionParser(EmbeddingParser):
             c = c.index_select(1, inverse)
         return h, c
 
+    def apply_merge_output(self, merge_output, attachment_input, candidate_states, merged):
+        """
+        Returns merge_output applied to cat([attachment_input[candidate_states], merged])
+
+        merge_output starts with a nonlinearity, dropout, and a Linear.
+        The attachment input is the same for every candidate of a state,
+        so the nonlinearity, dropout, and its part of the Linear are
+        applied once per state, and the result is added to the merged
+        words' part of the Linear for each candidate.  In training, this
+        means all of the candidates of a state share one dropout mask on
+        the attachment input.
+        """
+        nonlinearity, dropout, first_linear = merge_output[0], merge_output[1], merge_output[2]
+        split = attachment_input.shape[1]
+        state_part = nn.functional.linear(dropout(nonlinearity(attachment_input)), first_linear.weight[:, :split], first_linear.bias)
+        hx = state_part[candidate_states] + nn.functional.linear(dropout(nonlinearity(merged)), first_linear.weight[:, split:])
+        return merge_output[3:](hx)
+
     def forward(self, states):
         """
         Scores all of the possible transitions for each state in one batch
@@ -572,15 +590,12 @@ class TransitionParser(EmbeddingParser):
             # LSTM outputs to determine the scores of each attachment (and possible dependency)
             # TODO: add a position embedding for the projective / non-projective attachments?
             attachment_input = torch.cat([transition_embeddings, partial_tree_embeddings], dim=1)
-            attachment_input = attachment_input[candidate_states]
 
-            left_arc_hx = torch.cat([attachment_input[:num_left], left_merged], dim=1)
-            left_arc_hx = self.merge_output_left(left_arc_hx)
+            left_arc_hx = self.apply_merge_output(self.merge_output_left, attachment_input, candidate_states[:num_left], left_merged)
             left_output = self.output_left_transition(self.drop(self.nonlinearity(left_arc_hx))).squeeze(1)
             left_deprels = self.output_left_deprel(self.drop(self.nonlinearity(left_arc_hx)))
 
-            right_arc_hx = torch.cat([attachment_input[num_left:], right_merged], dim=1)
-            right_arc_hx = self.merge_output_right(right_arc_hx)
+            right_arc_hx = self.apply_merge_output(self.merge_output_right, attachment_input, candidate_states[num_left:], right_merged)
             right_output = self.output_right_transition(self.drop(self.nonlinearity(right_arc_hx))).squeeze(1)
             right_deprels = self.output_right_deprel(self.drop(self.nonlinearity(right_arc_hx)))
 
