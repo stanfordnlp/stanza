@@ -166,7 +166,13 @@ class TestTrainer:
             assert torch.equal(tr.model.bert_pooling.query.cpu(), tr2.model.bert_pooling.query.cpu())
             assert torch.equal(tr.model.bert_pooling.last_bias.cpu(), tr2.model.bert_pooling.last_bias.cpu())
 
-    @pytest.mark.parametrize("bert_pooling", ["attn", "lstm"])
+            # the pooling changes the structure of the model,
+            # so a different --bert_pooling should not override it
+            tr3 = tr.load(filename, args={'bert_pooling': 'lstm'})
+            assert tr3.model.args['bert_pooling'] == 'attn'
+            assert torch.equal(tr.model.bert_pooling.query.cpu(), tr3.model.bert_pooling.query.cpu())
+
+    @pytest.mark.parametrize("bert_pooling", ["last", "attn", "lstm"])
     def test_train_bert_pooling(self, wordvec_pretrain_file, bert_pooling):
         """
         Train with a learned piece pooling, including the switch to the second stage
@@ -174,7 +180,11 @@ class TestTrainer:
         with tempfile.TemporaryDirectory(dir=TEST_WORKING_DIR) as tmpdirname:
             args = ['--bert_model', 'hf-internal-testing/tiny-bert', '--bert_pooling', bert_pooling]
             args, trained_model = self.run_train_test(wordvec_pretrain_file, tmpdirname, num_epochs=4, extra_args=args)
-            assert trained_model.model.bert_pooling.method == bert_pooling
+            assert trained_model.model.args['bert_pooling'] == bert_pooling
+            if bert_pooling == 'last':
+                assert trained_model.model.bert_pooling is None
+            else:
+                assert trained_model.model.bert_pooling.method == bert_pooling
 
     def test_relearn_structure(self, wordvec_pretrain_file):
         """

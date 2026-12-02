@@ -43,3 +43,13 @@ def test_no_peft():
     args = parse()
     assert not args['bert_finetune']
     assert not args['stage1_bert_finetune']
+
+def test_save_name_pool():
+    """
+    {pool} in the save_name is replaced with the --bert_pooling method
+    """
+    args = parse('--bert_pooling', 'attn', '--save_name', '{shorthand}_{pool}_constituency.pt')
+    assert args['save_name'].endswith('en_test_attn_constituency.pt')
+
+    args = parse('--save_name', '{shorthand}_{pool}_constituency.pt')
+    assert args['save_name'].endswith('en_test_last_constituency.pt')

@@ -189,7 +189,7 @@ def test_forward_bert(pretrain_file):
     model = build_model(pretrain_file, '--bert_model', bert_model)
     run_forward_checks(model)
 
-@pytest.mark.parametrize("bert_pooling", ["first", "max", "attn", "lstm"])
+@pytest.mark.parametrize("bert_pooling", ["last", "first", "max", "attn", "lstm"])
 def test_forward_bert_pooling(pretrain_file, bert_pooling):
     """
     Test the different ways of combining the transformer pieces of each word
@@ -197,7 +197,12 @@ def test_forward_bert_pooling(pretrain_file, bert_pooling):
     bert_model = "hf-internal-testing/tiny-bert"
 
     model = build_model(pretrain_file, '--bert_model', bert_model, '--bert_pooling', bert_pooling)
-    assert model.bert_pooling.method == bert_pooling
+    assert model.args['bert_pooling'] == bert_pooling
+    if bert_pooling == 'last':
+        # last uses the faster extraction which skips the PiecePooling
+        assert model.bert_pooling is None
+    else:
+        assert model.bert_pooling.method == bert_pooling
     run_forward_checks(model)
 
     model = build_model(pretrain_file, '--bert_model', bert_model, '--bert_pooling', bert_pooling, '--sentence_boundary_vectors', 'none')

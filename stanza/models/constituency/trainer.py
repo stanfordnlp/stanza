@@ -125,6 +125,7 @@ class Trainer(BaseTrainer):
         pop_peft_args(update_args)
         update_args.pop("bert_hidden_layers", None)
         update_args.pop("bert_model", None)
+        update_args.pop("bert_pooling", None)
         update_args.pop("constituency_composition", None)
         update_args.pop("constituent_stack", None)
         update_args.pop("num_tree_lstm_layers", None)

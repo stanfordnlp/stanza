@@ -905,6 +905,7 @@ def build_model_filename(args):
                                                forget=forget,
                                                output=output,
                                                rattn=rattn,
+                                               pool=args['bert_pooling'],
                                                seed=args['seed'])
     model_save_file = re.sub("_+", "_", model_save_file)
     logger.info("Expanded save_name: %s", model_save_file)
