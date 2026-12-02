@@ -25,27 +25,24 @@ pytestmark = [pytest.mark.pipeline, pytest.mark.travis]
 EPOCHS = 4
 
 @contextmanager
-def capture_log(filename, trainer_level):
+def capture_log(filename):
     """
-    Write the stanza logs to filename, in the same format the stanza log handler uses
-
-    constituency_parser.main sets the trainer logger to DEBUG when
-    training, and otherwise it is left at the default of INFO.  The
-    level is restored afterwards, as test_trainer quiets that logger
+    Write the stanza logs to filename instead of stderr, in the format the stanza log handler uses
     """
     handler = logging.FileHandler(filename, encoding="utf-8")
     handler.setFormatter(stanza.log_formatter)
     logger = logging.getLogger('stanza')
+    has_stderr_handler = stanza.log_handler in logger.handlers
+    if has_stderr_handler:
+        logger.removeHandler(stanza.log_handler)
     logger.addHandler(handler)
-    tlogger = logging.getLogger('stanza.constituency.trainer')
-    old_level = tlogger.level
-    tlogger.setLevel(trainer_level)
     try:
         yield
     finally:
-        tlogger.setLevel(old_level)
         logger.removeHandler(handler)
         handler.close()
+        if has_stderr_handler:
+            logger.addHandler(stanza.log_handler)
 
 def concatenate(output_filename, *filenames):
     with open(output_filename, "w", encoding="utf-8") as fout:
@@ -82,12 +79,12 @@ def logs(tmp_path_factory):
 
     files = {}
     files['train'] = os.path.join(tmpdirname, "train.out")
-    with capture_log(files['train'], logging.DEBUG):
+    with capture_log(files['train']):
         args = args_for(EPOCHS, dev_file)
         trained = parser_training.train(args, None, [retag_pipeline])
 
     files['eval'] = os.path.join(tmpdirname, "eval.out")
-    with capture_log(files['eval'], logging.INFO):
+    with capture_log(files['eval']):
         for eval_file in (dev_file, test_file):
             eval_args = args_for(EPOCHS, eval_file)
             parser_training.evaluate(eval_args, eval_args['save_name'], [retag_pipeline])
@@ -98,7 +95,7 @@ def logs(tmp_path_factory):
 
     # train one more epoch, which restarts from the checkpoint
     files['restart'] = os.path.join(tmpdirname, "restart.out")
-    with capture_log(files['restart'], logging.DEBUG):
+    with capture_log(files['restart']):
         restarted = parser_training.train(args_for(EPOCHS + 1, dev_file), None, [retag_pipeline])
 
     return {

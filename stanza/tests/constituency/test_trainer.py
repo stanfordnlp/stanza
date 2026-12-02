@@ -24,8 +24,12 @@ from stanza.tests import *
 
 pytestmark = [pytest.mark.pipeline, pytest.mark.travis]
 
-logger = logging.getLogger('stanza.constituency.trainer')
-logger.setLevel(logging.WARNING)
+@pytest.fixture(autouse=True)
+def quiet_trainer(caplog):
+    """
+    The trainer logs a lot at INFO.  caplog puts the level back after each test
+    """
+    caplog.set_level(logging.WARNING, logger='stanza.constituency.trainer')
 
 TREEBANK = """
 ( (S
