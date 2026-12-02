@@ -268,9 +268,10 @@ def test_language_resources():
     assert zh_resources == zh_hans_resources
 
 
-def test_download_restores_logging_level(tmp_path, monkeypatch):
+def test_download_restores_logging_level(tmp_path, monkeypatch, caplog):
     """download() must temporarily change the logger level, then restore it."""
-    stanza.logger.setLevel(logging.WARNING)
+    # caplog puts the level back after the test
+    caplog.set_level(logging.WARNING, logger='stanza')
     observed_level_during = []
 
     original_load = common.load_resources_json

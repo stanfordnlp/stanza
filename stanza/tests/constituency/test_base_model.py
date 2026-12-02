@@ -41,11 +41,11 @@ def test_parse_sentences_order(batch_size):
 @pytest.mark.parametrize("broken_words", [("a1", "c1"), ("b1",), ("c1", "d1"), ("e1", "f1", "g1")])
 @pytest.mark.parametrize("broken_step", [0, 1, 3])
 @pytest.mark.parametrize("batch_size", [2, 3])
-def test_parse_sentences_broken(broken_words, broken_step, batch_size):
+def test_parse_sentences_broken(broken_words, broken_step, batch_size, caplog):
     """
     If some parses break, the rest still come back in the original order
     """
-    logging.getLogger('stanza.constituency.trainer').setLevel(logging.CRITICAL)
+    caplog.set_level(logging.CRITICAL, logger='stanza.constituency.trainer')
     trees = tree_reader.read_trees(TREES)
     model = SimpleModel(transition_scheme=TransitionScheme.IN_ORDER)
 
