@@ -65,7 +65,7 @@ def evaluate(args, model_file, retag_pipeline):
     else:
         kbest = None
 
-    with EvaluateParser(kbest=kbest) as evaluator:
+    with EvaluateParser(kbest=kbest, stderr_logger=tlogger) as evaluator:
         foundation_cache = retag_pipeline[0].foundation_cache if retag_pipeline else FoundationCache()
         load_args = {
             'wordvec_pretrain_file': args['wordvec_pretrain_file'],
@@ -244,7 +244,7 @@ def train(args, model_load_file, retag_pipeline):
         wandb.init(name=wandb_name, config=args)
         wandb.run.define_metric('dev_score', summary='max')
 
-    with EvaluateParser(kbest=kbest) as evaluator:
+    with EvaluateParser(kbest=kbest, stderr_logger=tlogger) as evaluator:
         utils.ensure_dir(args['save_dir'])
 
         train_trees = tree_reader.read_treebank(args['train_file'])
@@ -810,7 +810,7 @@ def run_dev_set(model, retagged_trees, original_trees, args, evaluator=None, ana
             kbest = max(len(fr.predictions) for fr in full_results)
         else:
             kbest = None
-        with EvaluateParser(kbest=kbest) as evaluator:
+        with EvaluateParser(kbest=kbest, stderr_logger=tlogger) as evaluator:
             response = evaluator.process(full_results)
     else:
         response = evaluator.process(full_results)

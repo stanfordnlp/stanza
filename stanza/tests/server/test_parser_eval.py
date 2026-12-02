@@ -2,6 +2,8 @@
 Test the parser eval interface
 """
 
+import logging
+
 import pytest
 import stanza
 from stanza.models.constituency import tree_reader
@@ -58,3 +60,18 @@ def test_score_one_tree_notuples():
     with EvaluateParser() as ep:
         response = ep.process(treebank)
         assert response.f1 == pytest.approx(1.0)
+
+def test_score_stderr_logger(caplog):
+    """
+    With stderr_logger set, the EvalB summary goes to that logger
+    """
+    logger = logging.getLogger('stanza.test_parser_eval')
+    caplog.set_level(logging.INFO, logger='stanza.test_parser_eval')
+    treebank = build_one_tree_treebank(False)
+
+    with EvaluateParser(stderr_logger=logger) as ep:
+        response = ep.process(treebank)
+        assert response.f1 == pytest.approx(1.0)
+        # the output for a request is logged by the time the response comes back
+        messages = [record.getMessage() for record in caplog.records if record.name == 'stanza.test_parser_eval']
+        assert any("summary evalb" in message for message in messages)
