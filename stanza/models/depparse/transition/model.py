@@ -127,6 +127,69 @@ class TransitionScores(namedtuple("TransitionScores", ['output_hx', 'output_lens
     right_offsets: for each state, the row of right_deprels for its attachment to current_heads[0]
     """
 
+class AttachmentCandidates(namedtuple("AttachmentCandidates", ['left_states', 'left_words', 'left_cols', 'left_tops',
+                                                                 'right_states', 'right_words', 'right_cols', 'right_tops',
+                                                                 'left_offsets', 'right_offsets', 'output_lens',
+                                                                 'top_states', 'top_words'])):
+    """
+    The possible attachments for a batch of states, as built by attachment_candidates
+
+    For each left attachment candidate, the index of its state, the word
+    which would be the head of the top of the stack, its column in the
+    output (see TransitionScores), and the index of its state in top_states.
+    The right attachment candidates are the same, with the word being the
+    head on the stack which would be the dependent of the top of the stack.
+
+    left_offsets, right_offsets, and output_lens are as in TransitionScores.
+    top_states are the states with any possible attachments, and top_words
+    are the words at the top of their stacks.
+    """
+
+def attachment_candidates(states):
+    """
+    Collect the possible attachments for a batch of states, so that they can be scored in one batch
+    """
+    #   left attachments: the top of the stack is the dependent of any word 1..word_position
+    #   right attachments: any other head on the stack is a dependent of the top of the stack
+    # the output columns for each state are
+    #   0: Shift, 1: Finalize,
+    #   2..word_position+1: left attachments to words 1..word_position
+    #   then a right attachment for each head in current_heads[:-1]
+    left_states, left_words, left_cols, left_tops = [], [], [], []
+    right_states, right_words, right_cols, right_tops = [], [], [], []
+    left_offsets, right_offsets = [], []
+    output_lens = []
+    # the states which have attachments, and the word at the top of each of their stacks
+    top_states, top_words = [], []
+    for state_idx, state in enumerate(states):
+        if len(state.current_heads) <= 1:
+            left_offsets.append(None)
+            right_offsets.append(None)
+            output_lens.append(2)
+            continue
+        top_idx = len(top_states)
+        top_states.append(state_idx)
+        top_words.append(state.current_heads[-1])
+
+        left_offsets.append(len(left_words))
+        left_states.extend([state_idx] * state.word_position)
+        left_words.extend(range(1, state.word_position+1))
+        left_cols.extend(range(2, state.word_position+2))
+        left_tops.extend([top_idx] * state.word_position)
+
+        right_offsets.append(len(right_words))
+        num_right = len(state.current_heads) - 1
+        right_states.extend([state_idx] * num_right)
+        right_words.extend(head + 1 for head in state.current_heads[:-1])
+        right_cols.extend(range(state.word_position+2, state.word_position+2+num_right))
+        right_tops.extend([top_idx] * num_right)
+        output_lens.append(state.word_position + 2 + num_right)
+
+    return AttachmentCandidates(left_states, left_words, left_cols, left_tops,
+                                right_states, right_words, right_cols, right_tops,
+                                left_offsets, right_offsets, output_lens,
+                                top_states, top_words)
+
 class TransitionParser(EmbeddingParser):
     def __init__(self, args, vocab, emb_matrix=None, foundation_cache=None, bert_model=None, bert_tokenizer=None, force_bert_saved=False, peft_name=None):
         super().__init__(args, vocab, emb_matrix=emb_matrix, foundation_cache=foundation_cache, bert_model=bert_model, bert_tokenizer=bert_tokenizer, force_bert_saved=force_bert_saved, peft_name=peft_name)
@@ -430,43 +493,11 @@ class TransitionParser(EmbeddingParser):
         num_states = len(states)
         hidden_dim = self.args['hidden_dim'] * 2
 
-        # collect the possible attachments for all of the states
-        # so that they can be scored in one batch
-        #   left attachments: the top of the stack is the dependent of any word 1..word_position
-        #   right attachments: any other head on the stack is a dependent of the top of the stack
-        # the output columns for each state are
-        #   0: Shift, 1: Finalize,
-        #   2..word_position+1: left attachments to words 1..word_position
-        #   then a right attachment for each head in current_heads[:-1]
-        left_states, left_words, left_cols, left_tops = [], [], [], []
-        right_states, right_words, right_cols, right_tops = [], [], [], []
-        left_offsets, right_offsets = [], []
-        output_lens = []
-        # the states which have attachments, and the word at the top of each of their stacks
-        top_states, top_words = [], []
-        for state_idx, state in enumerate(states):
-            if len(state.current_heads) <= 1:
-                left_offsets.append(None)
-                right_offsets.append(None)
-                output_lens.append(2)
-                continue
-            top_idx = len(top_states)
-            top_states.append(state_idx)
-            top_words.append(state.current_heads[-1])
-
-            left_offsets.append(len(left_words))
-            left_states.extend([state_idx] * state.word_position)
-            left_words.extend(range(1, state.word_position+1))
-            left_cols.extend(range(2, state.word_position+2))
-            left_tops.extend([top_idx] * state.word_position)
-
-            right_offsets.append(len(right_words))
-            num_right = len(state.current_heads) - 1
-            right_states.extend([state_idx] * num_right)
-            right_words.extend(head + 1 for head in state.current_heads[:-1])
-            right_cols.extend(range(state.word_position+2, state.word_position+2+num_right))
-            right_tops.extend([top_idx] * num_right)
-            output_lens.append(state.word_position + 2 + num_right)
+        candidates = attachment_candidates(states)
+        left_states, left_words, left_cols, left_tops = candidates.left_states, candidates.left_words, candidates.left_cols, candidates.left_tops
+        right_states, right_words, right_cols, right_tops = candidates.right_states, candidates.right_words, candidates.right_cols, candidates.right_tops
+        top_states, top_words = candidates.top_states, candidates.top_words
+        output_lens = candidates.output_lens
 
         # the words read by the stack LSTM, the word embeddings at the
         # current word position, and the top of each stack with attachments
@@ -555,7 +586,7 @@ class TransitionParser(EmbeddingParser):
 
             output = output.index_put((candidate_states, candidate_cols), torch.cat([left_output, right_output]))
 
-        scores = TransitionScores(output, output_lens, left_deprels, right_deprels, left_offsets, right_offsets)
+        scores = TransitionScores(output, output_lens, left_deprels, right_deprels, candidates.left_offsets, candidates.right_offsets)
         return scores, transition_h0, transition_c0, partial_tree_h0, partial_tree_c0
 
     def update_subtree_embeddings(self, states, transitions):
