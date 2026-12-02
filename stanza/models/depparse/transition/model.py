@@ -180,7 +180,7 @@ def attachment_candidates(states):
         right_offsets.append(len(right_words))
         num_right = len(state.current_heads) - 1
         right_states.extend([state_idx] * num_right)
-        right_words.extend(head + 1 for head in state.current_heads[:-1])
+        right_words.extend(state.current_heads[:-1])
         right_cols.extend(range(state.word_position+2, state.word_position+2+num_right))
         right_tops.extend([top_idx] * num_right)
         output_lens.append(state.word_position + 2 + num_right)
