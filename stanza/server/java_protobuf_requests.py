@@ -1,5 +1,9 @@
 from collections import deque
+import logging
+import os
+import re
 import subprocess
+import tempfile
 
 from stanza.models.common.utils import misc_to_space_after
 from stanza.models.constituency.parse_tree import Tree
@@ -331,11 +335,44 @@ def substitute_space_misc(misc, space_misc):
         return None
     return "|".join(new_pieces)
 
+# Java exceptions and stack traces, along with the WARN and ERROR
+# lines from CoreNLP's logging, are logged at those levels.  Anything
+# else the java process writes to stderr is logged at INFO
+JAVA_ERROR_RE = re.compile(r"^(?:\[[^]]*\] ERROR\b|Exception in thread|Caused by:|Error:|\s+at |\s+\.\.\. [0-9]+ more|[\w.$]+(?:Exception|Error)\b)")
+JAVA_WARN_RE = re.compile(r"^\[[^]]*\] WARN\b")
+
+# how long to wait for the java process to exit when closing the pipe,
+# so that its last lines of stderr can be logged
+CLOSE_TIMEOUT = 5
+
+def log_java_lines(text, logger):
+    """
+    Log lines of text which a java process wrote to stderr
+    """
+    for line in text.split("\n"):
+        line = line.rstrip()
+        if not line:
+            continue
+        if JAVA_ERROR_RE.match(line):
+            level = logging.ERROR
+        elif JAVA_WARN_RE.match(line):
+            level = logging.WARNING
+        else:
+            level = logging.INFO
+        logger.log(level, "%s", line)
+
 class JavaProtobufContext(object):
     """
     A generic context for sending requests to a java program using protobufs in a subprocess
+
+    If stderr_logger is given, the java process writes its stderr to a
+    temp file.  After each response, and when the pipe is closed, the
+    new lines in that file are logged to stderr_logger, so the java
+    output is shown or hidden along with the rest of that logger's
+    output.  Otherwise, the java process writes to the same stderr as
+    python.
     """
-    def __init__(self, classpath, build_response, java_main, extra_args=None):
+    def __init__(self, classpath, build_response, java_main, extra_args=None, stderr_logger=None):
         self.classpath = resolve_classpath(classpath)
         self.build_response = build_response
         self.java_main = java_main
@@ -343,18 +380,66 @@ class JavaProtobufContext(object):
         if extra_args is None:
             extra_args = []
         self.extra_args = extra_args
+        self.stderr_logger = stderr_logger
         self.pipe = None
+        self.stderr_path = None
+        self.stderr_file = None
+        self.stderr_partial = b""
 
     def open_pipe(self):
-        self.pipe = subprocess.Popen(["java", "-cp", self.classpath, self.java_main, "-multiple"] + self.extra_args,
-                                     stdin=subprocess.PIPE,
-                                     stdout=subprocess.PIPE)
+        command = ["java", "-cp", self.classpath, self.java_main, "-multiple"] + self.extra_args
+        if self.stderr_logger is None:
+            self.pipe = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+            return
+
+        # the java process writes to one handle and we read from
+        # another, so reading never moves the position java writes at
+        stderr_fd, self.stderr_path = tempfile.mkstemp(prefix="stanza_java_stderr_")
+        try:
+            self.pipe = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=stderr_fd)
+        finally:
+            os.close(stderr_fd)
+        self.stderr_file = open(self.stderr_path, "rb")
+        self.stderr_partial = b""
+
+    def log_stderr(self, final=False):
+        """
+        Log any complete lines the java process has written to stderr since the last call
+
+        If final, also log the last line even if it has no newline
+        """
+        if self.stderr_file is None:
+            return
+        data = self.stderr_partial + self.stderr_file.read()
+        if final:
+            complete, self.stderr_partial = data, b""
+        else:
+            split = data.rfind(b"\n") + 1
+            complete, self.stderr_partial = data[:split], data[split:]
+        if complete:
+            log_java_lines(complete.decode("utf-8", errors="replace"), self.stderr_logger)
 
     def close_pipe(self):
         if self.pipe.poll() is None:
             self.pipe.stdin.write((0).to_bytes(4, 'big'))
             self.pipe.stdin.flush()
-            self.pipe = None
+            if self.stderr_file is not None:
+                try:
+                    self.pipe.wait(timeout=CLOSE_TIMEOUT)
+                except subprocess.TimeoutExpired:
+                    pass
+        self.pipe = None
+        if self.stderr_file is not None:
+            self.log_stderr(final=True)
+            self.stderr_file.close()
+            self.stderr_file = None
+            try:
+                os.unlink(self.stderr_path)
+            except OSError:
+                # on Windows, a java process which has not exited yet
+                # keeps the file from being deleted
+                pass
+            self.stderr_path = None
 
     def __enter__(self):
         self.open_pipe()
@@ -367,15 +452,21 @@ class JavaProtobufContext(object):
         if self.pipe is None:
             raise RuntimeError("Pipe to java process is not open or was closed")
 
-        text = request.SerializeToString()
-        self.pipe.stdin.write(len(text).to_bytes(4, 'big'))
-        self.pipe.stdin.write(text)
-        self.pipe.stdin.flush()
-        response_length = self.pipe.stdout.read(4)
-        if len(response_length) < 4:
-            raise BrokenPipeError("Could not communicate with java process!")
-        response_length = int.from_bytes(response_length, "big")
-        response_text = self.pipe.stdout.read(response_length)
+        try:
+            text = request.SerializeToString()
+            self.pipe.stdin.write(len(text).to_bytes(4, 'big'))
+            self.pipe.stdin.write(text)
+            self.pipe.stdin.flush()
+            response_length = self.pipe.stdout.read(4)
+            if len(response_length) < 4:
+                raise BrokenPipeError("Could not communicate with java process!")
+            response_length = int.from_bytes(response_length, "big")
+            response_text = self.pipe.stdout.read(response_length)
+        finally:
+            # java writes its output for a request before the response,
+            # so this logs it ahead of anything python logs about the
+            # response.  if java crashed, this logs the exception
+            self.log_stderr()
         response = self.build_response()
         response.ParseFromString(response_text)
         return response

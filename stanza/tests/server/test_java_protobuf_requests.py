@@ -1,3 +1,7 @@
+import io
+import logging
+import os
+import shutil
 import tempfile
 
 import pytest
@@ -91,3 +95,47 @@ def test_nbsp_doc():
 
     conllu = "{:C}".format(doc)
     assert conllu == ENGLISH_NBSP_SAMPLE
+
+JAVA_STDERR = b"""[main] INFO edu.stanford.nlp.parser.metrics.EvaluateTreebank - Testing on treebank
+pcfg LP/LR summary evalb: LP: 50.0 LR: 9.09 F1: 15.38 Exact: 0.0 N: 4
+
+[main] WARN edu.stanford.nlp.util.Foo - this is a warning
+Exception in thread "main" java.lang.IllegalArgumentException: bad argument
+\tat edu.stanford.nlp.Foo.bar(Foo.java:10)
+Caused by: java.lang.NullPointerException
+\t... 3 more
+"""
+
+def test_log_java_lines(caplog):
+    """
+    Lines from the java process are logged, with exceptions & warnings at higher levels
+    """
+    logger = logging.getLogger('stanza.test_java_stderr')
+    caplog.set_level(logging.DEBUG, logger='stanza.test_java_stderr')
+    java_protobuf_requests.log_java_lines(JAVA_STDERR.decode("utf-8"), logger)
+    records = [(record.levelno, record.getMessage()) for record in caplog.records]
+    assert records == [
+        (logging.INFO,    "[main] INFO edu.stanford.nlp.parser.metrics.EvaluateTreebank - Testing on treebank"),
+        (logging.INFO,    "pcfg LP/LR summary evalb: LP: 50.0 LR: 9.09 F1: 15.38 Exact: 0.0 N: 4"),
+        (logging.WARNING, "[main] WARN edu.stanford.nlp.util.Foo - this is a warning"),
+        (logging.ERROR,   'Exception in thread "main" java.lang.IllegalArgumentException: bad argument'),
+        (logging.ERROR,   "\tat edu.stanford.nlp.Foo.bar(Foo.java:10)"),
+        (logging.ERROR,   "Caused by: java.lang.NullPointerException"),
+        (logging.ERROR,   "\t... 3 more"),
+    ]
+
+@pytest.mark.skipif(shutil.which("java") is None, reason="needs java")
+def test_context_stderr_logger(tmp_path, caplog):
+    """
+    A java process which can't start should have its error message go to the logger
+    """
+    logger = logging.getLogger('stanza.test_java_stderr')
+    caplog.set_level(logging.DEBUG, logger='stanza.test_java_stderr')
+    context = java_protobuf_requests.JavaProtobufContext(str(tmp_path), None, "NoSuchJavaMain", stderr_logger=logger)
+    with context:
+        context.pipe.wait()
+        stderr_path = context.stderr_path
+    messages = [record.getMessage() for record in caplog.records if record.levelno == logging.ERROR]
+    assert any("NoSuchJavaMain" in message for message in messages)
+    # the temp file is cleaned up
+    assert not os.path.exists(stderr_path)
