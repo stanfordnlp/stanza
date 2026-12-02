@@ -116,6 +116,11 @@ def build_argparse():
     # and was worth about +0.05 LAS on cs_pdtc with no transformer or
     # charlm (4 seeds).  It's left on since it costs nothing.  The full
     # results are in the commit message from  git log -S ufeats_embedding_fixed
+    # With the transition parser, a transformer, and data retagged with
+    # the transformer tagger, --no_ufeats also made no difference
+    # (dev / test LAS, 5 seeds each, with vs without the ufeats embedding):
+    #   ta_ttb   73.19 / 71.58   vs   73.89 / 71.55
+    #   fi_tdt   92.90 / 93.23   vs   92.89 / 93.21
     parser.add_argument('--no_ufeats', dest='use_ufeats', action='store_false', default=True, help="Don't use ufeats as part of the tag embedding")
     parser.add_argument('--transformed_dim', type=int, default=125)
     parser.add_argument('--num_layers', type=int, default=3)

@@ -35,6 +35,12 @@ ta_ttb                   68.90            68.62
 zh-hans_gsdsimp          85.26            85.45
 
 Interestingly, it seems to help more with larger treebanks than smaller.
+
+It is not known which tagger retagged the data for these scores.  The
+choice of tagger makes a large difference: retagged with the
+transformer taggers, the oracle models score 73.19 / 71.58 dev / test
+on ta_ttb and 87.34 / 87.12 on zh-hans_gsdsimp.  See the notes at the
+top of stanza/utils/datasets/dataset_retagging.py
 """
 
 from enum import Enum

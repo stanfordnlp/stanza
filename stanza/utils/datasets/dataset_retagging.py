@@ -1,3 +1,50 @@
+"""
+Retags a dataset with a POS tagger, so that models such as the depparse
+and the lemmatizer can train and be scored on predicted tags
+
+Which tagger does the retagging matters a lot.  In Nov 2026, the
+transition depparse was found to be noticeably worse than earlier
+scores on a few treebanks, most of all ta_ttb.  The cause was the
+retagging.  With no tagger for the dataset in --save_dir, the dataset
+was retagged with the default tagger from the Stanza resources, and the
+default packages never use a transformer.  For ta_ttb, that was
+ttb_nocharlm, which gets 99.6 AllTags on the train set it was trained
+on but only 82.66 on dev and 80.14 on test.  The depparse therefore
+trained on nearly gold tags and was scored on poor ones.
+
+Transition depparse LAS, dev / test, each the average of 5 seeds, all
+with a transformer.  The only difference is the tagger used to retag
+the dataset:
+
+  treebank          default tagger   transformer tagger    difference
+  de_gsd            88.88 / 86.68    89.03 / 86.86         +0.15 / +0.18
+  en_ewt            93.47 / 93.27    93.99 / 93.65         +0.52 / +0.38
+  fi_tdt            92.53 / 92.52    92.90 / 93.23         +0.37 / +0.71
+  it_vit            90.17 / 90.34    90.36 / 90.72         +0.19 / +0.38
+  ta_ttb            69.58 / 67.89    73.19 / 71.58         +3.61 / +3.69
+  zh-hans_gsdsimp   85.04 / 85.07    87.34 / 87.12         +2.30 / +2.05
+
+The retagging now looks for the most accurate tagger available, either
+already downloaded or listed in the resources: the transformer tagger,
+then the charlm, nocharlm, and nopretrain taggers.  See
+resources_tagger_names.  The tagger chosen is logged.
+
+Other things these experiments showed:
+
+- The fallback to the default tagger was silent.  When comparing scores
+  from different times, check which tagger retagged the data.
+- On ta_ttb, finetuning the transformer with --use_peft on the default
+  tagger's tags scored about the same as the transformer tagger's tags
+  without finetuning (73.35 / 70.60 vs 73.19 / 71.58), so most of
+  what the finetuning gained was making up for the poor tags.
+- With the transformer tagger's tags, the ufeats embedding made no
+  difference on ta_ttb or fi_tdt.  See --no_ufeats in the parser.
+- A model trained on the transformer tagger's tags has only been shown
+  to be better when it is also given those tags.  A model which will
+  run after a non-transformer tagger, as in the default packages, should
+  be checked with the tags from that tagger.
+"""
+
 from enum import Enum
 import glob
 import os
