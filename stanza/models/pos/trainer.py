@@ -167,7 +167,11 @@ class Trainer(BaseTrainer):
             raise
         self.args = checkpoint['config']
         self.args['tag_columns'] = tag_columns_from_config(self.args.get('tag_columns'))
+        # the piece pooling is part of the model's structure, so the
+        # saved method is kept even if args has a different one
+        bert_pooling = self.args.get('bert_pooling', 'last')
         if args is not None: self.args.update(args)
+        self.args['bert_pooling'] = bert_pooling
 
         # preserve old models which were created before transformers were added
         if 'bert_model' not in self.args:

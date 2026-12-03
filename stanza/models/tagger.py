@@ -24,6 +24,7 @@ from stanza.models.pos.tag_columns import TAG_LINK_EMB, TAG_LINKS, build_tag_col
 from stanza.models.pos.trainer import Trainer
 from stanza.models.pos import scorer
 from stanza.models.common import utils
+from stanza.models.common.bert_embedding import PIECE_POOLING_HELP, PIECE_POOLING_METHODS
 from stanza.models.common import pretrain
 from stanza.models.common.doc import *
 from stanza.models.common.foundation_cache import FoundationCache
@@ -86,6 +87,7 @@ def build_argparse():
     parser.add_argument('--bert_model', type=str, default=None, help="Use an external bert model (requires the transformers package)")
     parser.add_argument('--no_bert_model', dest='bert_model', action="store_const", const=None, help="Don't use bert")
     parser.add_argument('--bert_hidden_layers', type=int, default=None, help="How many layers of hidden state to use from the transformer")
+    parser.add_argument('--bert_pooling', default='last', choices=PIECE_POOLING_METHODS, help=PIECE_POOLING_HELP)
     parser.add_argument('--bert_finetune', default=False, action='store_true', help='Finetune the bert (or other transformer)')
     parser.add_argument('--no_bert_finetune', dest='bert_finetune', action='store_false', help="Don't finetune the bert (or other transformer)")
     parser.add_argument('--bert_learning_rate', default=1.0, type=float, help='Scale the learning rate for transformer finetuning by this much')

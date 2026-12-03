@@ -37,7 +37,7 @@ import torch
 import torch.nn as nn
 from torch.nn.utils.rnn import pack_padded_sequence
 
-from stanza.models.common.bert_embedding import PiecePooling, extract_bert_embeddings
+from stanza.models.common.bert_embedding import build_piece_pooling, extract_bert_embeddings
 from stanza.models.common.maxout_linear import MaxoutLinear
 from stanza.models.common.relative_attn import RelativeAttention
 from stanza.models.common.data import get_long_tensor_deferred
@@ -380,11 +380,7 @@ class LSTMModel(BaseModel, nn.Module):
                 # (for historic reasons)
                 self.bert_layer_mix = None
             # models saved before --bert_pooling used the last piece
-            bert_pooling = self.args.get('bert_pooling', 'last')
-            if bert_pooling == 'last':
-                self.bert_pooling = None
-            else:
-                self.bert_pooling = PiecePooling(bert_pooling, self.bert_dim)
+            self.bert_pooling = build_piece_pooling(self.args.get('bert_pooling', 'last'), self.bert_dim)
             self.word_input_size = self.word_input_size + self.bert_dim
 
         self.partitioned_transformer_module = None

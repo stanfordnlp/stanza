@@ -169,7 +169,7 @@ import torch
 import stanza
 from stanza.models.common import constant
 from stanza.models.common import utils
-from stanza.models.common.bert_embedding import PIECE_POOLING_METHODS
+from stanza.models.common.bert_embedding import PIECE_POOLING_HELP, PIECE_POOLING_METHODS
 from stanza.models.common.peft_config import add_peft_args, resolve_peft_args
 from stanza.models.common.utils import NONLINEARITY
 from stanza.models.constituency import parser_training
@@ -204,7 +204,7 @@ def build_argparse():
     parser.add_argument('--no_bert_model', dest='bert_model', action="store_const", const=None, help="Don't use bert")
     parser.add_argument('--bert_hidden_layers', type=int, default=4, help="How many layers of hidden state to use from the transformer")
     parser.add_argument('--bert_hidden_layers_original', action='store_const', const=None, dest='bert_hidden_layers', help='Use layers 2,3,4 of the Bert embedding')
-    parser.add_argument('--bert_pooling', default='last', choices=PIECE_POOLING_METHODS, help='How to combine the transformer pieces of each word.  last uses the last piece, first the first piece, max the max over the pieces, attn a learned weighted sum which starts close to last, and lstm adds a small learned BiLSTM over the pieces to the last piece')
+    parser.add_argument('--bert_pooling', default='last', choices=PIECE_POOLING_METHODS, help=PIECE_POOLING_HELP)
 
     # BERT finetuning (or any transformer finetuning)
     # also helps quite a lot.
