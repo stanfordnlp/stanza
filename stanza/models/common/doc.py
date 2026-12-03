@@ -1555,6 +1555,10 @@ class Token(StanzaObject):
         if not self._text:
             raise ValueError('text not included for the token')
         self._misc = token_entry.get(MISC, None)
+        # only the range line of an MWT has features of its own, such as Typo=Yes.
+        # a single word token is built from its word's entry, and those
+        # features belong to the Word
+        self._feats = token_entry.get(FEATS, None) if self._id and len(self._id) > 1 else None
         self._ner = token_entry.get(NER, None)
         self._multi_ner = token_entry.get(MULTI_NER, None)
         self._words = words if words is not None else []
@@ -1608,6 +1612,20 @@ class Token(StanzaObject):
     def misc(self, value):
         """ Set the token's miscellaneousness value. """
         self._misc = value if self._is_null(value) == False else None
+
+    @property
+    def feats(self):
+        """ Access the features on the MWT line of this token, such as Typo=Yes.
+
+        This is None for a token which is not an MWT.  The features of the
+        words themselves are on the Words
+        """
+        return self._feats
+
+    @feats.setter
+    def feats(self, value):
+        """ Set the features on the MWT line of this token """
+        self._feats = value if self._is_null(value) == False else None
 
     def consolidate_whitespace(self):
         """

@@ -374,6 +374,26 @@ def test_ssurgeon_mwt_misc():
     """
     check_empty_test(ITALIAN_MWT_MISC_INPUT)
 
+ITALIAN_MWT_FEATS_INPUT = """
+# sent_id = train_78
+# text = @user dovrebbe fare pace cl cervello
+1	@user	@user	SYM	SYM	_	3	nsubj	_	_
+2	dovrebbe	dovere	AUX	VM	Mood=Cnd|Number=Sing|Person=3|Tense=Pres|VerbForm=Fin	3	aux	_	_
+3	fare	fare	VERB	V	VerbForm=Inf	0	root	_	_
+4	pace	pace	NOUN	S	Gender=Fem|Number=Sing	3	obj	_	_
+5-6	cl	_	_	_	Typo=Yes	_	_	_	_
+5	con	con	ADP	E	_	7	case	_	_
+6	il	il	DET	RD	Definite=Def|Gender=Masc|Number=Sing|PronType=Art	7	det	_	_
+7	cervello	cervello	NOUN	S	Gender=Masc|Number=Sing	3	obl	_	_
+"""
+
+@pytest.mark.skip(reason="Needs a CoreNLP release which sends mwtFeatures back")
+def test_ssurgeon_mwt_feats():
+    """
+    Check that the features of an MWT line, such as Typo=Yes, make it to CoreNLP and back
+    """
+    check_empty_test(ITALIAN_MWT_FEATS_INPUT)
+
 SINDHI_ROOT_EXAMPLE = """
 # sent_id = 1
 # text = غلام رهڻ سان ماڻهو منافق ٿئي ٿو .

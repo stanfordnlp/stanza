@@ -112,6 +112,19 @@ def from_tree(proto_tree):
         raise ValueError("Got a proto which was just one Open operation: {}".format(proto_tree))
     return tree, score
 
+def add_features(features_proto, feats):
+    """
+    Add a CoNLL-U feature string such as Gender=Masc|Typo=Yes to a MapStringString
+
+    Nothing is added for an empty feature string, so the field stays unset
+    """
+    if not feats or feats == "_":
+        return
+    for feature in feats.split("|"):
+        key, value = feature.split("=", maxsplit=1)
+        features_proto.key.append(key)
+        features_proto.value.append(value)
+
 def add_token(token_list, word, token):
     """
     Add a token to a proto request.
@@ -132,11 +145,7 @@ def add_token(token_list, word, token):
         query_token.pos = word.xpos
     if word.upos is not None:
         query_token.coarseTag = word.upos
-    if word.feats and word.feats != "_":
-        for feature in word.feats.split("|"):
-            key, value = feature.split("=", maxsplit=1)
-            query_token.conllUFeatures.key.append(key)
-            query_token.conllUFeatures.value.append(value)
+    add_features(query_token.conllUFeatures, word.feats)
     if token is not None:
         if token.ner is not None:
             query_token.ner = token.ner
@@ -164,6 +173,8 @@ def add_token(token_list, word, token):
         query_token.conllUMisc = word.misc
     if token is not None and token.misc and token.misc != "_":
         query_token.mwtMisc = token.misc
+    if token is not None and len(token.id) > 1:
+        add_features(query_token.mwtFeatures, token.feats)
 
 def add_sentence(request_sentences, sentence, num_tokens):
     """

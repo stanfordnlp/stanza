@@ -870,3 +870,34 @@ def test_list_mwt_id():
     token = rebuilt.sentences[0].tokens[2]
     assert isinstance(token.id, tuple)
     assert token.id == (3, 4)
+
+MWT_TYPO_SAMPLE = """
+# sent_id = 0
+# text = Vamos dle parque
+1	Vamos	ir	VERB	_	_	0	root	_	_
+2-3	dle	_	_	_	Typo=Yes	_	_	_	_
+2	de	de	ADP	_	_	4	case	_	_
+3	el	el	DET	_	Gender=Masc	4	det	_	_
+4	parque	parque	NOUN	_	_	1	obl	_	_
+""".strip()
+
+def test_mwt_feats():
+    """
+    The features of an MWT line, such as Typo=Yes, belong to the Token and survive a round trip
+    """
+    doc = CoNLL.conll2doc(input_str=MWT_TYPO_SAMPLE)
+    sentence = doc.sentences[0]
+    assert len(sentence.tokens) == 3
+    assert sentence.tokens[1].feats == "Typo=Yes"
+    # a single word token does not take the features of its word
+    assert sentence.tokens[0].feats is None
+    assert sentence.tokens[2].feats is None
+    # the features of the words are separate from the MWT
+    assert sentence.tokens[1].words[0].feats is None
+    assert sentence.tokens[1].words[1].feats == "Gender=Masc"
+
+    assert "{:C}".format(doc) == MWT_TYPO_SAMPLE
+
+    # and the same through the dict format
+    doc = Document(doc.to_dict())
+    assert doc.sentences[0].tokens[1].feats == "Typo=Yes"
