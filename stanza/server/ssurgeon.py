@@ -119,6 +119,7 @@ def build_word_entry(word_index, graph_word):
         "is_first_mwt": graph_word.isFirstMWT,
         "mwt_text": graph_word.mwtText,
         "mwt_misc": graph_word.mwtMisc,
+        "mwt_feats": java_protobuf_requests.features_to_string(graph_word.mwtFeatures),
     }
     # TODO: do "before" as well
     word_entry[MISC] = space_after_to_misc(graph_word.after)
@@ -170,6 +171,8 @@ def convert_response_to_doc(doc, semgrex_response, add_missing_text):
                     # the tokens don't fencepost the way lists do
                     ID: (tokens[word_start_idx][ID], tokens[word_end_idx-1][ID]),
                     TEXT: word["mwt_text"],
+                    # the MWT features, such as Typo=Yes, are kept on the first word
+                    FEATS: word["mwt_feats"],
                     NER: word[NER],
                     # use the SpaceAfter=No (or not) from the last word in the token
                     MISC: None,
