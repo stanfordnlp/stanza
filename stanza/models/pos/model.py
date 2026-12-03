@@ -7,7 +7,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 from torch.nn.utils.rnn import pad_packed_sequence, pack_padded_sequence, pack_sequence, pad_sequence, PackedSequence
 
-from stanza.models.common.bert_embedding import extract_bert_embeddings
+from stanza.models.common.bert_embedding import build_piece_pooling, extract_bert_embeddings
 from stanza.models.common.biaffine import BiaffineScorer
 from stanza.models.common.foundation_cache import load_bert, load_charlm
 from stanza.models.common.hlstm import HighwayLSTM
@@ -129,6 +129,8 @@ class Tagger(nn.Module):
                 # an average of layers 2, 3, 4 will be used
                 # (for historic reasons)
                 self.bert_layer_mix = None
+            # models saved before --bert_pooling used the last piece
+            self.bert_pooling = build_piece_pooling(self.args.get('bert_pooling', 'last'), self.bert_model.config.hidden_size)
             input_size += self.bert_model.config.hidden_size
 
         if self.args['pretrain']:
@@ -282,7 +284,8 @@ class Tagger(nn.Module):
             processed_bert = extract_bert_embeddings(self.args['bert_model'], self.bert_tokenizer, self.bert_model, text, device, keep_endpoints=False,
                                                      detach=not self.args.get('bert_finetune', False) or not self.training,
                                                      bert_layer_mix=self.bert_layer_mix if self.bert_layer_mix is not None else None,
-                                                     peft_name=self.peft_name)
+                                                     peft_name=self.peft_name,
+                                                     piece_pooling=self.bert_pooling)
 
             processed_bert = pad_sequence(processed_bert, batch_first=True)
             inputs += [pack(processed_bert)]

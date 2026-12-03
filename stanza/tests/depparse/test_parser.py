@@ -9,6 +9,7 @@ import pytest
 
 import torch
 
+from stanza.models import parser
 from stanza.models.common import pretrain
 from stanza.models.depparse.data import DataLoader
 from stanza.models.depparse.trainer import Trainer
@@ -124,6 +125,35 @@ class TestParser:
 
     def test_with_bert_nlayers(self, tmp_path, wordvec_pretrain_file):
         run_training(tmp_path, wordvec_pretrain_file, TRAIN_DATA, DEV_DATA, extra_args=['--bert_model', 'hf-internal-testing/tiny-bert', '--bert_hidden_layers', '2'])
+
+    @pytest.mark.parametrize("model_type", ["graph", "transition"])
+    @pytest.mark.parametrize("bert_pooling", ["max", "attn", "lstm"])
+    def test_with_bert_pooling(self, tmp_path, wordvec_pretrain_file, model_type, bert_pooling):
+        trainer = run_training(tmp_path, wordvec_pretrain_file, TRAIN_DATA, DEV_DATA, model_type=model_type,
+                               extra_args=['--bert_model', 'hf-internal-testing/tiny-bert', '--bert_hidden_layers', '2', '--bert_pooling', bert_pooling])
+        assert trainer.args['bert_pooling'] == bert_pooling
+        assert trainer.model.bert_pooling.method == bert_pooling
+
+    @pytest.mark.parametrize("model_type", ["graph", "transition"])
+    def test_bert_pooling_reload(self, tmp_path, wordvec_pretrain_file, model_type):
+        """
+        The learned pooling trains, and a different --bert_pooling does not override it when loading
+        """
+        trainer = run_training(tmp_path, wordvec_pretrain_file, TRAIN_DATA, DEV_DATA, model_type=model_type,
+                               extra_args=['--bert_model', 'hf-internal-testing/tiny-bert', '--bert_hidden_layers', '2', '--bert_pooling', 'attn'])
+        # the query starts at 0
+        assert torch.any(trainer.model.bert_pooling.query != 0)
+
+        save_file = str(tmp_path / "test_parser.pt")
+        pt = pretrain.Pretrain(wordvec_pretrain_file)
+        reloaded = Trainer.load(filename=save_file, pretrain=pt, args={'bert_pooling': 'lstm'})
+        assert reloaded.args['bert_pooling'] == 'attn'
+        assert reloaded.model.bert_pooling.method == 'attn'
+        assert torch.any(reloaded.model.bert_pooling.query != 0)
+
+    def test_save_name_pool(self):
+        args = parser.parse_args(['--save_name', '{shorthand}_{pool}_parser.pt', '--shorthand', 'en_test', '--bert_pooling', 'max'])
+        assert parser.model_file_name(args).endswith('en_test_max_parser.pt')
 
     def test_with_bert_finetuning(self, tmp_path, wordvec_pretrain_file):
         trainer = run_training(tmp_path, wordvec_pretrain_file, TRAIN_DATA, DEV_DATA, extra_args=['--bert_model', 'hf-internal-testing/tiny-bert', '--bert_finetune', '--bert_hidden_layers', '2'])

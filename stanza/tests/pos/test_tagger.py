@@ -560,6 +560,32 @@ class TestTagger:
     def test_with_bert_finetune(self, tmp_path, wordvec_pretrain_file):
         self.run_training(tmp_path, wordvec_pretrain_file, TRAIN_DATA, DEV_DATA, extra_args=['--bert_model', 'hf-internal-testing/tiny-bert', '--bert_finetune', '--bert_learning_rate', '0.01', '--bert_hidden_layers', '2'])
 
+    @pytest.mark.parametrize("bert_pooling", ["max", "attn", "lstm"])
+    def test_with_bert_pooling(self, tmp_path, wordvec_pretrain_file, bert_pooling):
+        trainer = self.run_training(tmp_path, wordvec_pretrain_file, TRAIN_DATA, DEV_DATA, extra_args=['--bert_model', 'hf-internal-testing/tiny-bert', '--bert_hidden_layers', '2', '--bert_pooling', bert_pooling])
+        assert trainer.args['bert_pooling'] == bert_pooling
+        assert trainer.model.bert_pooling.method == bert_pooling
+
+    def test_bert_pooling_reload(self, tmp_path, wordvec_pretrain_file):
+        """
+        The learned pooling trains, and a different --bert_pooling does not override it when loading
+        """
+        trainer = self.run_training(tmp_path, wordvec_pretrain_file, TRAIN_DATA, DEV_DATA, extra_args=['--bert_model', 'hf-internal-testing/tiny-bert', '--bert_hidden_layers', '2', '--bert_pooling', 'attn'])
+        # the query starts at 0
+        assert torch.any(trainer.model.bert_pooling.query != 0)
+
+        save_file = str(tmp_path / trainer.args['save_name'])
+        pt = pretrain.Pretrain(wordvec_pretrain_file)
+        reloaded = Trainer(pretrain=pt, model_file=save_file, args={'bert_pooling': 'lstm'})
+        assert reloaded.args['bert_pooling'] == 'attn'
+        assert torch.equal(trainer.model.bert_pooling.query, reloaded.model.bert_pooling.query)
+
+    def test_save_name_pool(self):
+        args = tagger.parse_args(['--save_name', '{shorthand}_{pool}_tagger.pt', '--shorthand', 'en_test', '--bert_pooling', 'max'])
+        assert tagger.model_file_name(args).endswith('en_test_max_tagger.pt')
+        args = tagger.parse_args(['--save_name', '{shorthand}_{pool}_tagger.pt', '--shorthand', 'en_test'])
+        assert tagger.model_file_name(args).endswith('en_test_last_tagger.pt')
+
     def test_bert_pipeline(self, tmp_path, wordvec_pretrain_file):
         """
         Test training the tagger, then using it in a pipeline

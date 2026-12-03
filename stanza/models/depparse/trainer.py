@@ -255,7 +255,11 @@ class Trainer(BaseTrainer, ABC):
         transition_subtree_combination = loaded_args.get('transition_subtree_combination')
         transition_subtree_combination = SubtreeCombination[transition_subtree_combination] if transition_subtree_combination is not None else SubtreeCombination.NONE
         loaded_args['transition_subtree_combination'] = transition_subtree_combination
+        # the piece pooling is part of the model's structure, so the
+        # saved method is kept even if args has a different one
+        bert_pooling = loaded_args.get('bert_pooling', 'last')
         if args is not None: loaded_args.update(args)
+        loaded_args['bert_pooling'] = bert_pooling
 
         model_type = checkpoint.get("model_type")
         if not model_type:

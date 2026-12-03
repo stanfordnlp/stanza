@@ -31,6 +31,7 @@ from stanza.models.depparse.transition.model import SubtreeCombination
 from stanza.models.depparse.utils import predict_dataset
 from stanza.models.depparse import scorer
 from stanza.models.common import utils
+from stanza.models.common.bert_embedding import PIECE_POOLING_HELP, PIECE_POOLING_METHODS
 from stanza.models.common import pretrain
 from stanza.models.common.doc import *
 from stanza.models.common.foundation_cache import FoundationCache
@@ -143,6 +144,7 @@ def build_argparse():
     parser.add_argument('--no_bert_model', dest='bert_model', action="store_const", const=None, help="Don't use bert")
     parser.add_argument('--bert_hidden_layers', type=int, default=4, help="How many layers of hidden state to use from the transformer")
     parser.add_argument('--bert_hidden_layers_original', action='store_const', const=None, dest='bert_hidden_layers', help='Use layers 2,3,4 of the Bert embedding')
+    parser.add_argument('--bert_pooling', default='last', choices=PIECE_POOLING_METHODS, help=PIECE_POOLING_HELP)
     parser.add_argument('--bert_finetune', default=False, action='store_true', help='Finetune the bert (or other transformer)')
     parser.add_argument('--no_bert_finetune', dest='bert_finetune', action='store_false', help="Don't finetune the bert (or other transformer)")
     parser.add_argument('--bert_finetune_layers', default=None, type=int, help='Only finetune this many layers from the transformer')

@@ -677,6 +677,7 @@ def standard_model_file_name(args, model_type, **kwargs):
         "embedding":       embedding,
         "finetune":        finetune,
         "peft":            use_peft,
+        "pool":            args.get('bert_pooling', None) or 'last',
         "seed":            seed,
         "shorthand":       args['shorthand'],
         "transformer_lr":  transformer_lr,

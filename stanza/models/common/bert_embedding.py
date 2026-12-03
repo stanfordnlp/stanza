@@ -101,6 +101,22 @@ class PiecePooling(nn.Module):
 
         return list(torch.split(pooled, [len(sentence) for sentence in word_pieces]))
 
+PIECE_POOLING_HELP = ('How to combine the transformer pieces of each word.  '
+                      'last uses the last piece, first the first piece, max the max over the pieces, '
+                      'attn a learned weighted sum which starts close to last, '
+                      'and lstm adds a small learned BiLSTM over the pieces to the last piece')
+
+def build_piece_pooling(method, hidden_size):
+    """
+    Return a PiecePooling for the given method, or None for last
+
+    None makes extract_bert_embeddings use the last piece of each word,
+    which is also how models saved without a pooling method work
+    """
+    if method is None or method == 'last':
+        return None
+    return PiecePooling(method, hidden_size)
+
 def build_word_pieces(sentence, word_ids, keep_endpoints):
     """
     Return the list of transformer piece positions for each word in the sentence
