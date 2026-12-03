@@ -219,12 +219,22 @@ class TransitionParser(EmbeddingParser):
         self.partial_tree_h0 = nn.Parameter(torch.zeros(self.args['num_layers'], self.args['hidden_dim']))
         self.partial_tree_c0 = nn.Parameter(torch.zeros(self.args['num_layers'], self.args['hidden_dim']))
 
+        # with lookahead, the scores also use the next word in the buffer,
+        # or buffer_end once every word has been shifted
+        self.lookahead = self.args.get('transition_lookahead', False)
+        lookahead_dim = 0
+        if self.lookahead:
+            # this goes straight into a ReLU, which has no gradient at 0,
+            # so unlike the LSTM start vectors it can't be initialized to zeros
+            self.buffer_end = nn.Parameter(torch.randn(self.args['hidden_dim'] * 2) * 0.1)
+            lookahead_dim = self.args['hidden_dim'] * 2
+
         self.nonlinearity = nn.ReLU()
         self.transition_subtree_nonlinearity = build_nonlinearity(self.args.get('transition_subtree_nonlinearity'))
         self.drop = nn.Dropout(self.args['dropout'])
 
         # the bidirectional LSTM is x2, adding in the partial trees is another x1
-        self.word_hidden_dim = self.transition_hidden_dim + self.args['hidden_dim'] * 3
+        self.word_hidden_dim = self.transition_hidden_dim + self.args['hidden_dim'] * 3 + lookahead_dim
         self.word_output_layers = nn.Sequential(self.nonlinearity,
                                                 self.drop,
                                                 nn.Linear(self.word_hidden_dim, self.word_hidden_dim),
@@ -232,7 +242,7 @@ class TransitionParser(EmbeddingParser):
                                                 self.drop,
                                                 nn.Linear(self.word_hidden_dim, self.word_hidden_dim))
         self.merge_words_output_dim = self.args['transition_merge_words_output_dim']
-        self.merge_hidden_dim = self.transition_hidden_dim + self.args['hidden_dim'] + self.merge_words_output_dim
+        self.merge_hidden_dim = self.transition_hidden_dim + self.args['hidden_dim'] + lookahead_dim + self.merge_words_output_dim
         # Splitting this into a left and right version is close,
         # but seems to be somewhat more accurate than one layer
         #  5 model dev avg LAS  baseline  merge-two-sides
@@ -393,6 +403,21 @@ class TransitionParser(EmbeddingParser):
         return torch.cat([nn.functional.linear(dependents[:num_left], self.merge_words_left.weight[:, :hidden_dim]),
                           nn.functional.linear(dependents[num_left:], self.merge_words_right.weight[:, :hidden_dim])], dim=0)
 
+    @staticmethod
+    def fill_rows(num_states, present_states, embeddings, default):
+        """
+        Returns num_states rows: the states in present_states use the
+        corresponding row of embeddings, and the rest use default
+        """
+        if len(present_states) == num_states:
+            return embeddings
+        if len(present_states) == 0:
+            return default.unsqueeze(0).expand(num_states, -1)
+        rows = [default] * num_states
+        for embedding, state_idx in zip(embeddings, present_states):
+            rows[state_idx] = embedding
+        return torch.stack(rows, dim=0)
+
     def add_partial_tree_start(self, num_states, stack_states, stack_embeddings):
         """
         Returns the stack LSTM inputs for num_states states
@@ -400,14 +425,7 @@ class TransitionParser(EmbeddingParser):
         The states in stack_states use the corresponding row of stack_embeddings,
         and the rest of the states, which have nothing on the stack, use partial_tree_start
         """
-        if len(stack_states) == num_states:
-            return stack_embeddings
-        if len(stack_states) == 0:
-            return self.partial_tree_start.unsqueeze(0).expand(num_states, -1)
-        rows = [self.partial_tree_start] * num_states
-        for embedding, state_idx in zip(stack_embeddings, stack_states):
-            rows[state_idx] = embedding
-        return torch.stack(rows, dim=0)
+        return self.fill_rows(num_states, stack_states, stack_embeddings, self.partial_tree_start)
 
     def partial_tree_inputs(self, states, words):
         """
@@ -505,18 +523,29 @@ class TransitionParser(EmbeddingParser):
         stack_states = [state_idx for state_idx, word in enumerate(stack_words) if word is not None]
         stack_words = [stack_words[state_idx] for state_idx in stack_states]
         position_words = [state.word_position for state in states]
+        # with lookahead, the next word in the buffer of each state which still has one
+        lookahead_states = []
+        if self.lookahead:
+            lookahead_states = [state_idx for state_idx, state in enumerate(states) if state.word_position < state.num_words]
+        lookahead_words = [states[state_idx].word_position + 1 for state_idx in lookahead_states]
         if self.args['transition_subtree_combination'] is SubtreeCombination.NONE:
             # these are all word embeddings, so they are gathered at once
             rows = self.gather_word_embeddings(states,
-                                               stack_states + list(range(num_states)) + top_states,
-                                               stack_words + position_words + top_words)
+                                               stack_states + list(range(num_states)) + lookahead_states + top_states,
+                                               stack_words + position_words + lookahead_words + top_words)
             stack_embeddings = rows[:len(stack_states)]
-            word_embeddings = rows[len(stack_states):len(stack_states)+num_states]
-            top_embeddings = rows[len(stack_states)+num_states:]
+            rows = rows[len(stack_states):]
+            word_embeddings = rows[:num_states]
+            rows = rows[num_states:]
+            lookahead_embeddings = rows[:len(lookahead_states)]
+            top_embeddings = rows[len(lookahead_states):]
         else:
             stack_embeddings = self.gather_subtree_embeddings(states, stack_states, stack_words) if len(stack_states) > 0 else None
             word_embeddings = self.gather_word_embeddings(states, range(num_states), position_words)
+            lookahead_embeddings = self.gather_word_embeddings(states, lookahead_states, lookahead_words) if len(lookahead_states) > 0 else None
             top_embeddings = self.gather_subtree_embeddings(states, top_states, top_words) if len(top_states) > 0 else None
+        if self.lookahead:
+            lookahead_embeddings = self.fill_rows(num_states, lookahead_states, lookahead_embeddings, self.buffer_end)
 
         # first, we build the transition embeddings LSTM input
         # the states each keep track of the embeddings and most recent
@@ -545,7 +574,10 @@ class TransitionParser(EmbeddingParser):
         partial_tree_embeddings, (partial_tree_h0, partial_tree_c0) = self.partial_tree_lstm(partial_tree_embeddings.unsqueeze(0), (partial_tree_h0, partial_tree_c0))
         partial_tree_embeddings = partial_tree_embeddings.squeeze(0)
 
-        output_hx = torch.cat([transition_embeddings, partial_tree_embeddings, word_embeddings], dim=1)
+        if self.lookahead:
+            output_hx = torch.cat([transition_embeddings, partial_tree_embeddings, word_embeddings, lookahead_embeddings], dim=1)
+        else:
+            output_hx = torch.cat([transition_embeddings, partial_tree_embeddings, word_embeddings], dim=1)
         output_hx = self.word_output_layers(output_hx)
         # batch size x 2 - Shift or Finalize
         basic_output = self.output_basic(self.drop(self.nonlinearity(output_hx)))
@@ -571,7 +603,10 @@ class TransitionParser(EmbeddingParser):
             # in addition to the current words, we also use the current transition and partial tree
             # LSTM outputs to determine the scores of each attachment (and possible dependency)
             # TODO: add a position embedding for the projective / non-projective attachments?
-            attachment_input = torch.cat([transition_embeddings, partial_tree_embeddings], dim=1)
+            if self.lookahead:
+                attachment_input = torch.cat([transition_embeddings, partial_tree_embeddings, lookahead_embeddings], dim=1)
+            else:
+                attachment_input = torch.cat([transition_embeddings, partial_tree_embeddings], dim=1)
             attachment_input = attachment_input[candidate_states]
 
             left_arc_hx = torch.cat([attachment_input[:num_left], left_merged], dim=1)

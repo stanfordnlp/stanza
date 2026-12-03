@@ -38,6 +38,15 @@ class TestParser:
         assert trainer.model.transition_start.shape == (15,)
         assert trainer.model.transition_h0.shape[-1] == 25
 
+    def test_train_lookahead(self, tmp_path, wordvec_pretrain_file):
+        """
+        Test training with the next word in the buffer as a feature, then reloading the model
+        """
+        trainer = run_training(tmp_path, wordvec_pretrain_file, TRAIN_DATA, DEV_DATA, model_type="transition",
+                               extra_args=['--transition_lookahead'])
+        assert trainer.model.lookahead
+        assert trainer.model.buffer_end.shape == (trainer.args['hidden_dim'] * 2,)
+
     def test_train_bilstm_merge(self, tmp_path, wordvec_pretrain_file):
         """
         Test training with the bilstm merge method

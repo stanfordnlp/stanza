@@ -259,6 +259,25 @@ def build_argparse():
     parser.add_argument('--transition_embedding_dim', type=int, default=20, help="Embedding size for a transition")
     parser.add_argument('--transition_hidden_dim', type=int, default=20, help="Embedding size for transition stack")
     parser.add_argument('--transition_merge_words_output_dim', type=int, default=200, help="Dimension for merging words when scoring transitions")
+    # The word at the current position already has information about the next
+    # word from the backward direction of the BiLSTM, but the lookahead still
+    # helps it_vit.  Dev / test LAS, averaged over 5 seeds:
+    #
+    #   treebank         without          with --transition_lookahead
+    #   de_gsd           89.09 / 86.87    89.12 / 86.61
+    #   en_ewt           94.05 / 93.67    94.11 / 93.64
+    #   fi_tdt           92.85 / 93.32    93.06 / 93.47
+    #   it_vit           90.33 / 90.72    90.62 / 91.11
+    #   ta_ttb           73.81 / 72.22    74.20 / 72.09
+    #   zh-hans_gsdsimp  87.71 / 87.25    87.71 / 87.37
+    #
+    # it_vit improves on both dev and test (p < 0.001 for each), with every
+    # run better than every run without it.  ta_ttb is mixed, and the rest
+    # are within noise.  The fi_tdt gain was not significant, and matches
+    # a second set of baseline runs without the lookahead.  The extra
+    # inputs widen the attachment layers, which slows down training, so
+    # this is off by default.
+    parser.add_argument('--transition_lookahead', default=False, action='store_true', help="Use the embedding of the next word in the buffer when scoring transitions, with a learned vector once the buffer is empty")
     parser.add_argument('--transition_subtree_combination', type=lambda x: SubtreeCombination[x.upper()], default=SubtreeCombination.NONE,
                         help="Which subtree combination method to use.  {}".format(", ".join(x.name for x in SubtreeCombination)))
     parser.add_argument('--transition_subtree_nonlinearity', type=str, default='none',
