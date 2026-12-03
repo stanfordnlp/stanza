@@ -15,7 +15,9 @@ whether "dev" or "test" appears in its name.
 For a run which hasn't finished, the best dev score so far is
 reported from the "step N: ... dev_score = X" lines logged during
 training, including the best score from a checkpoint the run
-continued from.  Those runs are not included in the averages.
+continued from, along with the last step and when it finished.  A run
+whose last step finished long ago has probably died.  Those runs are
+not included in the averages.
 """
 
 import argparse
@@ -26,6 +28,9 @@ import statistics
 
 PARSER_SCORE_RE = re.compile(r"Parser score on (\S+) file (\S+): ([0-9.]+)\s*$")
 STEP_SCORE_RE = re.compile(r"step ([0-9]+): train_loss = [-0-9.e+naif]+, dev_score = ([0-9.]+)")
+# the timestamp at the start of a logged line, such as
+#   2026-12-03 12:00:00 INFO: step 100: ...
+TIMESTAMP_RE = re.compile(r"^(.*?)\s+INFO\b")
 CHECKPOINT_RE = re.compile(r"Continuing from checkpoint .* previously trained for ([0-9]+) steps, with a best dev score of ([0-9.]+)")
 
 def eval_split(eval_file):
@@ -46,10 +51,15 @@ def read_log(filename):
     final scores: a map from (shorthand, split) to the last score logged for that split
     best_dev: (score, step) of the best dev score logged during training, or None
     last_step: the last step logged with a dev score or from a checkpoint, or None
+    last_time: (timestamp, continued) for last_step, or None if it has no timestamp.
+      continued is True if last_step is from a checkpoint, in which case the
+      timestamp is when training continued, as the checkpoint doesn't log
+      when that step finished
     """
     final_scores = {}
     best_dev = None
     last_step = None
+    last_time = None
     with open(filename, encoding="utf-8", errors="replace") as fin:
         for line in fin:
             if "Parser score" in line:
@@ -63,6 +73,8 @@ def read_log(filename):
                     step = int(match.group(1))
                     score = float(match.group(2)) * 100
                     last_step = step
+                    time_match = TIMESTAMP_RE.search(line)
+                    last_time = (time_match.group(1), False) if time_match else None
                     if best_dev is None or score > best_dev[0]:
                         best_dev = (score, step)
             elif "Continuing from checkpoint" in line:
@@ -75,9 +87,11 @@ def read_log(filename):
                         best_dev = (score, None)
                     if last_step is None or step > last_step:
                         last_step = step
-    return final_scores, best_dev, last_step
+                        time_match = TIMESTAMP_RE.search(line)
+                        last_time = (time_match.group(1), True) if time_match else None
+    return final_scores, best_dev, last_step, last_time
 
-def format_best(best_dev, last_step):
+def format_best(best_dev, last_step, last_time):
     if best_dev is None:
         return "no result"
     score, step = best_dev
@@ -87,6 +101,12 @@ def format_best(best_dev, last_step):
         text = "no result.  best dev so far %.2f at step %d" % (score, step)
     if last_step is not None:
         text += ", last step %d" % last_step
+        if last_time is not None:
+            timestamp, continued = last_time
+            if continued:
+                text += " from a checkpoint, continued at %s" % timestamp
+            else:
+                text += " finished at %s" % timestamp
     return text
 
 def summarize(scores):
@@ -105,9 +125,9 @@ def main():
     # shorthand -> split -> list of scores
     all_scores = defaultdict(lambda: defaultdict(list))
     for filename in args.filenames:
-        final_scores, best_dev, last_step = read_log(filename)
+        final_scores, best_dev, last_step, last_time = read_log(filename)
         if len(final_scores) == 0:
-            print("{}: {}".format(filename, format_best(best_dev, last_step)))
+            print("{}: {}".format(filename, format_best(best_dev, last_step, last_time)))
             continue
         shorthands = sorted(set(shorthand for shorthand, _ in final_scores))
         pieces = []
