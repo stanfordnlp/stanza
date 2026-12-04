@@ -259,6 +259,47 @@ def build_argparse():
     parser.add_argument('--transition_embedding_dim', type=int, default=20, help="Embedding size for a transition")
     parser.add_argument('--transition_hidden_dim', type=int, default=20, help="Embedding size for transition stack")
     parser.add_argument('--transition_merge_words_output_dim', type=int, default=200, help="Dimension for merging words when scoring transitions")
+    # --transition_distance and --transition_stack_position were tested
+    # together, each with the default --transition_position_dim of 20.
+    # Dev / test LAS, averaged over 5 seeds:
+    #
+    #   treebank         without          with both
+    #   de_gsd           89.09 / 86.87    89.04 / 86.73
+    #   en_ewt           94.05 / 93.67    94.11 / 93.63
+    #   fi_tdt           92.85 / 93.32    92.99 / 93.53
+    #   it_vit           90.33 / 90.72    90.42 / 90.88
+    #   ta_ttb           73.81 / 72.22    74.44 / 72.76
+    #   zh-hans_gsdsimp  87.71 / 87.25    87.53 / 87.60
+    #
+    # ta_ttb improves on dev (p < 0.05) and test, although the test
+    # result is not significant because of one low run.  zh-hans_gsdsimp
+    # goes up on test but down on dev, and the rest are within noise.
+    # The fi_tdt gain matches a second set of baseline runs without
+    # these features.  As only ta_ttb might benefit, both are off by
+    # default.  If they are revisited, an ablation on ta_ttb would show
+    # which of the two features is responsible.
+    #
+    # The stack position includes whether an attachment is projective,
+    # as a projective attachment is to the head at depth 1 on the stack.
+    #
+    # The graph parser also has a linearization term, which scores
+    # whether the head is to the left or right of the dependent.  The
+    # transitions already determine that: a left attachment makes the top
+    # of the stack a dependent of a word to its left, and a right
+    # attachment makes it the head of a word to its left.
+    #
+    # The graph parser's distance term is a biaffine prediction of the
+    # distance from the representations of each pair of words, added to
+    # the arc scores.  The distance embedding gives the same information
+    # to the attachment layers, which can combine it with the candidate's
+    # words and the state of the parse, so a biaffine version was not
+    # tried.  The one thing the biaffine version adds is an auxiliary loss
+    # on the gold distance of every word, which could be added to these
+    # embeddings directly if needed.
+    parser.add_argument('--transition_distance', default=False, action='store_true', help="Use an embedding of the distance between each attachment candidate and the top of the stack")
+    parser.add_argument('--transition_stack_position', default=False, action='store_true', help="Use an embedding of each attachment candidate's position on the stack, such as whether it is a projective attachment")
+    parser.add_argument('--transition_position_dim', type=int, default=20, help="Size of the distance and stack position embeddings")
+
     # The word at the current position already has information about the next
     # word from the backward direction of the BiLSTM, but the lookahead still
     # helps it_vit.  Dev / test LAS, averaged over 5 seeds:

@@ -190,6 +190,68 @@ def attachment_candidates(states):
                                 left_offsets, right_offsets, output_lens,
                                 top_states, top_words)
 
+# distances 1..4 each have their own bucket, then 5-7, 8-15, 16-31, 32-63, 64+
+NUM_DISTANCE_BUCKETS = 10
+
+def distance_bucket(distance):
+    if distance <= 4:
+        return distance
+    return min(distance.bit_length() + 2, NUM_DISTANCE_BUCKETS - 1)
+
+# distance_bucket(d) for each distance d, extended as needed for longer sentences
+DISTANCE_BUCKETS = [distance_bucket(distance) for distance in range(256)]
+
+def distance_buckets(max_distance):
+    """
+    Returns a list of the buckets of the distances 0..max_distance
+    """
+    while max_distance >= len(DISTANCE_BUCKETS):
+        DISTANCE_BUCKETS.append(distance_bucket(len(DISTANCE_BUCKETS)))
+    return DISTANCE_BUCKETS[:max_distance+1]
+
+# the stack position of an attachment candidate:
+#   a word to the left of the top of the stack which already has a head
+STACK_ATTACHED_WORD = 0
+#   1..MAX_STACK_DEPTH: a head on the stack, at that depth below the top,
+#   so depth 1 is a projective attachment.  deeper heads are MAX_STACK_DEPTH
+MAX_STACK_DEPTH = 4
+#   the top of the stack or a word in its subtree, which the top can't attach to
+STACK_TOP_SUBTREE = MAX_STACK_DEPTH + 1
+NUM_STACK_POSITIONS = STACK_TOP_SUBTREE + 1
+
+def candidate_positions(states):
+    """
+    Returns the distance buckets and stack positions of the attachment candidates
+
+    The candidates are in the same order as attachment_candidates:
+    the left attachments of each state, then the right attachments.
+    The distance is between the candidate word and the top of the stack.
+    """
+    left_distances, left_positions = [], []
+    right_distances, right_positions = [], []
+    for state in states:
+        heads = state.current_heads
+        if len(heads) <= 1:
+            continue
+        top = heads[-1]
+        word_position = state.word_position
+        buckets = distance_buckets(word_position)
+
+        # left: words 1..word_position, which are top-1..1 to the left of
+        # the top, the top itself, then the top's subtree to its right
+        left_distances.extend(buckets[top-1:0:-1])
+        left_distances.extend(buckets[:word_position-top+1])
+        positions = [STACK_ATTACHED_WORD] * (top - 1)
+        for depth, head in enumerate(reversed(heads[:-1]), start=1):
+            positions[head - 1] = min(depth, MAX_STACK_DEPTH)
+        left_positions.extend(positions)
+        left_positions.extend([STACK_TOP_SUBTREE] * (word_position - top + 1))
+
+        # right: each other head on the stack, all to the left of the top
+        right_distances.extend(buckets[top - head] for head in heads[:-1])
+        right_positions.extend(min(depth, MAX_STACK_DEPTH) for depth in range(len(heads) - 1, 0, -1))
+    return left_distances + right_distances, left_positions + right_positions
+
 class TransitionParser(EmbeddingParser):
     def __init__(self, args, vocab, emb_matrix=None, foundation_cache=None, bert_model=None, bert_tokenizer=None, force_bert_saved=False, peft_name=None):
         super().__init__(args, vocab, emb_matrix=emb_matrix, foundation_cache=foundation_cache, bert_model=bert_model, bert_tokenizer=bert_tokenizer, force_bert_saved=force_bert_saved, peft_name=peft_name)
@@ -242,7 +304,18 @@ class TransitionParser(EmbeddingParser):
                                                 self.drop,
                                                 nn.Linear(self.word_hidden_dim, self.word_hidden_dim))
         self.merge_words_output_dim = self.args['transition_merge_words_output_dim']
-        self.merge_hidden_dim = self.transition_hidden_dim + self.args['hidden_dim'] + lookahead_dim + self.merge_words_output_dim
+        # attachment candidates can also use embeddings of their distance
+        # from the top of the stack and of their position on the stack
+        self.use_distance = self.args.get('transition_distance', False)
+        self.use_stack_position = self.args.get('transition_stack_position', False)
+        position_dim = 0
+        if self.use_distance:
+            self.distance_embedding = nn.Embedding(NUM_DISTANCE_BUCKETS, self.args['transition_position_dim'])
+            position_dim += self.args['transition_position_dim']
+        if self.use_stack_position:
+            self.stack_position_embedding = nn.Embedding(NUM_STACK_POSITIONS, self.args['transition_position_dim'])
+            position_dim += self.args['transition_position_dim']
+        self.merge_hidden_dim = self.transition_hidden_dim + self.args['hidden_dim'] + lookahead_dim + self.merge_words_output_dim + position_dim
         # Splitting this into a left and right version is close,
         # but seems to be somewhat more accurate than one layer
         #  5 model dev avg LAS  baseline  merge-two-sides
@@ -587,8 +660,11 @@ class TransitionParser(EmbeddingParser):
         right_deprels = None
         if len(left_words) > 0:
             num_left = len(left_words)
-            candidate_index = get_long_tensor_deferred([left_states + right_states, left_cols + right_cols, left_tops + right_tops], device)
-            candidate_states, candidate_cols, candidate_tops = candidate_index
+            index_rows = [left_states + right_states, left_cols + right_cols, left_tops + right_tops]
+            if self.use_distance or self.use_stack_position:
+                index_rows.extend(candidate_positions(states))
+            candidate_index = get_long_tensor_deferred(index_rows, device)
+            candidate_states, candidate_cols, candidate_tops = candidate_index[:3]
 
             # merge_words is a Linear over [dependent, top of stack]
             # it is computed as the sum of the two halves of the Linear,
@@ -602,12 +678,22 @@ class TransitionParser(EmbeddingParser):
 
             # in addition to the current words, we also use the current transition and partial tree
             # LSTM outputs to determine the scores of each attachment (and possible dependency)
-            # TODO: add a position embedding for the projective / non-projective attachments?
             if self.lookahead:
                 attachment_input = torch.cat([transition_embeddings, partial_tree_embeddings, lookahead_embeddings], dim=1)
             else:
                 attachment_input = torch.cat([transition_embeddings, partial_tree_embeddings], dim=1)
             attachment_input = attachment_input[candidate_states]
+
+            # the distance and stack position of each candidate go with its merged words
+            position_embeddings = []
+            if self.use_distance:
+                position_embeddings.append(self.distance_embedding(candidate_index[3]))
+            if self.use_stack_position:
+                position_embeddings.append(self.stack_position_embedding(candidate_index[4]))
+            if len(position_embeddings) > 0:
+                position_embeddings = torch.cat(position_embeddings, dim=1)
+                left_merged = torch.cat([left_merged, position_embeddings[:num_left]], dim=1)
+                right_merged = torch.cat([right_merged, position_embeddings[num_left:]], dim=1)
 
             left_arc_hx = torch.cat([attachment_input[:num_left], left_merged], dim=1)
             left_arc_hx = self.merge_output_left(left_arc_hx)

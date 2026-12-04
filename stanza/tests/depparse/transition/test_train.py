@@ -38,6 +38,17 @@ class TestParser:
         assert trainer.model.transition_start.shape == (15,)
         assert trainer.model.transition_h0.shape[-1] == 25
 
+    def test_train_positions(self, tmp_path, wordvec_pretrain_file):
+        """
+        Test training with the distance and stack position embeddings, then reloading the model
+        """
+        trainer = run_training(tmp_path, wordvec_pretrain_file, TRAIN_DATA, DEV_DATA, model_type="transition",
+                               extra_args=['--transition_distance', '--transition_stack_position', '--transition_position_dim', '12'])
+        assert trainer.model.use_distance
+        assert trainer.model.use_stack_position
+        assert trainer.model.distance_embedding.weight.shape[1] == 12
+        assert trainer.model.stack_position_embedding.weight.shape[1] == 12
+
     def test_train_lookahead(self, tmp_path, wordvec_pretrain_file):
         """
         Test training with the next word in the buffer as a feature, then reloading the model

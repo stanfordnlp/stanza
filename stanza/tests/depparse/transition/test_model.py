@@ -1,7 +1,8 @@
 import pytest
 import torch
 
-from stanza.models.depparse.transition.model import attachment_candidates, TransitionParser
+from stanza.models.depparse.transition.model import attachment_candidates, candidate_positions, distance_bucket, TransitionParser
+from stanza.models.depparse.transition.model import MAX_STACK_DEPTH, STACK_ATTACHED_WORD, STACK_TOP_SUBTREE
 from stanza.models.depparse.transition.state import state_from_text
 from stanza.models.depparse.transition.transitions import ProjectiveLeft, NonprojectiveLeft, ProjectiveRight, NonprojectiveRight
 
@@ -109,6 +110,10 @@ def transition_model(tmp_path_factory):
     return build_transition_model(tmp_path_factory.mktemp("transition_model"))
 
 @pytest.fixture(scope="module")
+def position_model(tmp_path_factory):
+    return build_transition_model(tmp_path_factory.mktemp("position_model"), ["--transition_distance", "--transition_stack_position"])
+
+@pytest.fixture(scope="module")
 def lookahead_model(tmp_path_factory):
     return build_transition_model(tmp_path_factory.mktemp("lookahead_model"), ["--transition_lookahead"])
 
@@ -192,3 +197,74 @@ def test_forward_lookahead_buffer_end(lookahead_model):
     assert max(used_words(shift_score, word_embeddings)) == num_words
     grad = torch.autograd.grad(shift_score, model.buffer_end)[0]
     assert grad.norm() > 0.0
+
+def test_distance_bucket():
+    assert [distance_bucket(distance) for distance in range(1, 5)] == [1, 2, 3, 4]
+    assert [distance_bucket(distance) for distance in (5, 7)] == [5, 5]
+    assert [distance_bucket(distance) for distance in (8, 15)] == [6, 6]
+    assert [distance_bucket(distance) for distance in (16, 31)] == [7, 7]
+    assert [distance_bucket(distance) for distance in (32, 63)] == [8, 8]
+    assert [distance_bucket(distance) for distance in (64, 1000)] == [9, 9]
+
+def test_candidate_positions():
+    """
+    The distances and stack positions match the candidate words of attachment_candidates
+    """
+    states = [build_state(heads, word_position) for heads, word_position in STATES]
+    candidates = attachment_candidates(states)
+    distances, positions = candidate_positions(states)
+
+    A, T = STACK_ATTACHED_WORD, STACK_TOP_SUBTREE
+    # first state: heads 1, 3, 6 with word 6 shifted, so word 3 is the projective attachment
+    # third state: heads 2, 5 with word 7 shifted, so words 6 and 7 are in the top's subtree
+    assert distances[:13] == [5, 4, 3, 2, 1, 0] + [4, 3, 2, 1, 0, 1, 2]
+    assert positions[:13] == [2, A, 1, A, A, T] + [A, 1, A, A, T, T, T]
+    # right attachments are the other heads on the stack
+    assert distances[13:] == [5, 3] + [3]
+    assert positions[13:] == [2, 1] + [1]
+
+    # the distances follow the candidate words
+    tops = [states[state_idx].current_heads[-1] for state_idx in candidates.left_states + candidates.right_states]
+    words = candidates.left_words + candidates.right_words
+    assert distances == [distance_bucket(abs(word - top)) for word, top in zip(words, tops)]
+
+def test_candidate_positions_deep_stack():
+    """
+    Heads deeper than MAX_STACK_DEPTH share a position, and long distances use the larger buckets
+    """
+    heads = [1, 2, 3, 4, 5, 6, 40]
+    state = build_state(heads, 40, num_words=40)
+    distances, positions = candidate_positions([state])
+    right_positions = positions[40:]
+    assert right_positions == [MAX_STACK_DEPTH, MAX_STACK_DEPTH, MAX_STACK_DEPTH, 3, 2, 1]
+    assert distances[40:] == [distance_bucket(40 - head) for head in heads[:-1]]
+    assert distances[0] == distance_bucket(39)
+
+def test_forward_positions(position_model):
+    """
+    Each attachment score uses the embeddings of exactly its candidate's distance and stack position
+    """
+    torch.manual_seed(1234)
+    model = position_model
+    heads, word_position = STATES[0]
+    state, word_embeddings = state_with_embeddings(model, heads, word_position)
+    candidates = attachment_candidates([state])
+    distances, positions = candidate_positions([state])
+    scores = model.forward([state])[0]
+
+    cols = candidates.left_cols + candidates.right_cols
+    for col, distance, position in zip(cols, distances, positions):
+        score = scores.output_hx[0, col]
+        distance_grad, position_grad = torch.autograd.grad(score, [model.distance_embedding.weight, model.stack_position_embedding.weight], retain_graph=True)
+        assert torch.nonzero(distance_grad.norm(dim=1)).squeeze(1).tolist() == [distance]
+        assert torch.nonzero(position_grad.norm(dim=1)).squeeze(1).tolist() == [position]
+        # the candidate still uses exactly its own words
+        assert used_words(score, word_embeddings) == {candidates_word(candidates, col), heads[-1]}
+
+def candidates_word(candidates, col):
+    """
+    The candidate word for an output column of a single state
+    """
+    cols = candidates.left_cols + candidates.right_cols
+    words = candidates.left_words + candidates.right_words
+    return words[cols.index(col)]
