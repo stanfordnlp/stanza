@@ -506,7 +506,9 @@ class LabelAttention(nn.Module):
         if self.q_as_matrix:
             q_padded = q_s.new_zeros((n_head, mb_size, len_padded, d_k))
         else:
-            q_padded = q_s.repeat(mb_size, 1, 1) # (d_l * mb_size) x 1 x d_k
+            # k_padded and v_padded are label-major, (d_l * mb_size),
+            # so each label's query is repeated once per sentence to match
+            q_padded = q_s.repeat_interleave(mb_size, dim=0) # (d_l * mb_size) x 1 x d_k
         k_padded = k_s.new_zeros((n_head, mb_size, len_padded, d_k))
         v_padded = v_s.new_zeros((n_head, mb_size, len_padded, d_v))
         invalid_mask = q_s.new_ones((mb_size, len_padded), dtype=DTYPE)
@@ -639,7 +641,6 @@ class LabelAttentionModule(nn.Module):
                  relu_dropout=0.2,
                  lattn_partitioned=True):
         super().__init__()
-        self.ff_dim = d_proj * d_l
 
         if not lattn_partitioned:
             self.d_positional = 0
@@ -654,6 +655,13 @@ class LabelAttentionModule(nn.Module):
         else:
             self.input_projection = None
             d_input = d_model
+
+        # combine_as_self projects the labels back to the input size,
+        # rather than concatenating d_l outputs of size d_proj
+        if combine_as_self:
+            self.ff_dim = d_input
+        else:
+            self.ff_dim = d_proj * d_l
 
         self.label_attention = LabelAttention(d_input,
                                               d_k,
@@ -678,6 +686,10 @@ class LabelAttentionModule(nn.Module):
                                                              self.d_positional,
                                                              relu_dropout,
                                                              residual_dropout)
+
+    @property
+    def output_size(self):
+        return self.ff_dim
 
     def forward(self, word_embeddings, tagged_word_lists):
         if self.input_projection:
