@@ -18,6 +18,12 @@ training, including the best score from a checkpoint the run
 continued from, along with the last step and when it finished.  A run
 whose last step finished long ago has probably died.  Those runs are
 not included in the averages.
+
+The best step is the one followed by "new best model saved", as
+training compares the dev scores at full precision and a tie goes to
+the later step, so two steps with the same score at the logged
+precision may have either one as the best.  Logs without those lines
+use the logged scores, also giving ties to the later step.
 """
 
 import argparse
@@ -49,7 +55,8 @@ def read_log(filename):
     Returns the final scores of the log and the progress of training
 
     final scores: a map from (shorthand, split) to the last score logged for that split
-    best_dev: (score, step) of the best dev score logged during training, or None
+    best_dev: (score, step) of the best dev score logged during training, or None.
+      step is None if the best score is from a checkpoint
     last_step: the last step logged with a dev score or from a checkpoint, or None
     last_time: (timestamp, continued) for last_step, or None if it has no timestamp.
       continued is True if last_step is from a checkpoint, in which case the
@@ -57,7 +64,11 @@ def read_log(filename):
       when that step finished
     """
     final_scores = {}
-    best_dev = None
+    # the best according to the logged scores, and according to the saved models
+    best_logged = None
+    best_saved = None
+    # the score and step of the most recent dev score
+    last_dev = None
     last_step = None
     last_time = None
     with open(filename, encoding="utf-8", errors="replace") as fin:
@@ -73,22 +84,29 @@ def read_log(filename):
                     step = int(match.group(1))
                     score = float(match.group(2)) * 100
                     last_step = step
+                    last_dev = (score, step)
                     time_match = TIMESTAMP_RE.search(line)
                     last_time = (time_match.group(1), False) if time_match else None
-                    if best_dev is None or score > best_dev[0]:
-                        best_dev = (score, step)
+                    if best_logged is None or score >= best_logged[0]:
+                        best_logged = (score, step)
+            elif "new best model saved" in line:
+                if last_dev is not None:
+                    best_saved = last_dev
             elif "Continuing from checkpoint" in line:
                 match = CHECKPOINT_RE.search(line)
                 if match:
                     step = int(match.group(1))
                     score = float(match.group(2)) * 100
                     # the step of the best score isn't logged, only the step of the checkpoint
-                    if best_dev is None or score > best_dev[0]:
-                        best_dev = (score, None)
+                    if best_logged is None or score > best_logged[0]:
+                        best_logged = (score, None)
+                    if best_saved is not None and score > best_saved[0]:
+                        best_saved = (score, None)
                     if last_step is None or step > last_step:
                         last_step = step
                         time_match = TIMESTAMP_RE.search(line)
                         last_time = (time_match.group(1), True) if time_match else None
+    best_dev = best_saved if best_saved is not None else best_logged
     return final_scores, best_dev, last_step, last_time
 
 def format_best(best_dev, last_step, last_time):
