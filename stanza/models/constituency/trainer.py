@@ -146,6 +146,12 @@ class Trainer(BaseTrainer):
         # weights but then not further finetune if bert_finetune==False
         saved_args.update(update_args)
 
+        # a model's label attention follows its saved weights.
+        # models saved with --use_lattn but without pattn did not
+        # build a label attention, and have no weights for one
+        if not any(name.startswith("label_attention_module.") for name in params['model']):
+            saved_args['use_lattn'] = False
+
         # TODO: not needed if we rebuild the models
         if saved_args.get("bert_finetune", None) is None:
             saved_args["bert_finetune"] = False

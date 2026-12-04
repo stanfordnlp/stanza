@@ -413,10 +413,14 @@ def iterate_training(args, trainer, train_trees, train_sequences, transitions, d
 
     if args['multistage']:
         multistage_splits = {}
-        # if we're halfway, only do pattn.  save lattn for next time
-        multistage_splits[args['epochs'] // 2] = (args['pattn_num_layers'], False)
-        if LSTMModel.uses_lattn(args):
-            multistage_splits[args['epochs'] * 3 // 4] = (args['pattn_num_layers'], True)
+        if LSTMModel.uses_pattn(args):
+            # if we're halfway, only do pattn.  save lattn for next time
+            multistage_splits[args['epochs'] // 2] = (args['pattn_num_layers'], False)
+            if LSTMModel.uses_lattn(args):
+                multistage_splits[args['epochs'] * 3 // 4] = (args['pattn_num_layers'], True)
+        else:
+            # without pattn, the lattn (if any) gets the whole second half
+            multistage_splits[args['epochs'] // 2] = (args['pattn_num_layers'], LSTMModel.uses_lattn(args))
 
     # TODO: refactor the oracle choice into the transition scheme?
     oracle = None
