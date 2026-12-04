@@ -407,33 +407,40 @@ class LSTMModel(BaseModel, nn.Module):
             self.word_input_size += self.pattn_d_model
 
         self.label_attention_module = None
+        self.lattn_position = None
         if LSTMModel.uses_lattn(self.args):
-            if self.partitioned_transformer_module is None:
-                logger.error("Not using Labeled Attention, as the Partitioned Attention module is not used")
-            else:
-                # TODO: think of a couple ways to use alternate inputs
-                # for example, could pass in the word inputs with a positional embedding
-                # that would also allow it to work in the case of no partitioned module
+            if self.partitioned_transformer_module is not None:
+                # the position half of the pattn output is the last
+                # pattn_d_model // 2 columns of the lattn input, either
+                # with all the word inputs or with just the pattn output
+                lattn_d_positional = self.pattn_d_model // 2
                 if self.args['lattn_combined_input']:
                     self.lattn_d_input = self.word_input_size
                 else:
                     self.lattn_d_input = self.pattn_d_model
-                self.label_attention_module = LabelAttentionModule(self.lattn_d_input,
-                                                                   self.args['lattn_d_input_proj'],
-                                                                   self.args['lattn_d_kv'],
-                                                                   self.args['lattn_d_kv'],
-                                                                   self.args['lattn_d_l'],
-                                                                   self.args['lattn_d_proj'],
-                                                                   self.args['lattn_combine_as_self'],
-                                                                   self.args['lattn_resdrop'],
-                                                                   self.args['lattn_q_as_matrix'],
-                                                                   self.args['lattn_residual_dropout'],
-                                                                   self.args['lattn_attention_dropout'],
-                                                                   self.pattn_d_model // 2,
-                                                                   self.args['lattn_d_ff'],
-                                                                   self.args['lattn_relu_dropout'],
-                                                                   self.args['lattn_partitioned'])
-                self.word_input_size = self.word_input_size + self.label_attention_module.output_size
+            else:
+                # without pattn, the lattn reads the base word inputs,
+                # optionally with sinusoidal positions concatenated to them
+                lattn_d_positional = self.args.get('lattn_d_positional', 0) or 0
+                self.lattn_d_input = self.word_input_size + lattn_d_positional
+                if lattn_d_positional > 0:
+                    self.add_unsaved_module("lattn_position", ConcatSinusoidalEncoding(lattn_d_positional, 512))
+            self.label_attention_module = LabelAttentionModule(self.lattn_d_input,
+                                                               self.args['lattn_d_input_proj'],
+                                                               self.args['lattn_d_kv'],
+                                                               self.args['lattn_d_kv'],
+                                                               self.args['lattn_d_l'],
+                                                               self.args['lattn_d_proj'],
+                                                               self.args['lattn_combine_as_self'],
+                                                               self.args['lattn_resdrop'],
+                                                               self.args['lattn_q_as_matrix'],
+                                                               self.args['lattn_residual_dropout'],
+                                                               self.args['lattn_attention_dropout'],
+                                                               lattn_d_positional,
+                                                               self.args['lattn_d_ff'],
+                                                               self.args['lattn_relu_dropout'],
+                                                               self.args['lattn_partitioned'])
+            self.word_input_size = self.word_input_size + self.label_attention_module.output_size
 
         self.rel_attn_forward = None
         self.rel_attn_reverse = None
@@ -833,7 +840,13 @@ class LSTMModel(BaseModel, nn.Module):
 
         # Extract Labeled Representation
         if self.label_attention_module is not None:
-            if self.args['lattn_combined_input']:
+            if self.partitioned_transformer_module is None:
+                if self.lattn_position is not None:
+                    lattn_inputs = [self.lattn_position(x) for x in all_word_inputs]
+                else:
+                    lattn_inputs = all_word_inputs
+                labeled_representations = self.label_attention_module(lattn_inputs, tagged_word_lists)
+            elif self.args['lattn_combined_input']:
                 labeled_representations = self.label_attention_module(all_word_inputs, tagged_word_lists)
             else:
                 # partitioned_embeddings is padded to the longest sentence, so take only each sentence's own rows

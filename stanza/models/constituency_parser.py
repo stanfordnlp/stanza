@@ -381,7 +381,8 @@ def build_argparse():
     # Now, if --multistage is set, run AdaDelta for half the epochs with no
     # pattn or lattn.  Then start the specified optimizer for the rest of
     # the time with the full model.  If pattn and lattn are both present,
-    # the model is 1/2 no attn, 1/4 pattn, 1/4 pattn and lattn
+    # the model is 1/2 no attn, 1/4 pattn, 1/4 pattn and lattn.  With
+    # lattn but no pattn, the model is 1/2 no attn, 1/2 lattn
     #
     # Improvement on the WSJ dev set can be seen from 94.8 to 95.3
     # when 4 layers of pattn are trained this way.
@@ -800,8 +801,7 @@ def build_argparse():
     parser.add_argument('--lattn_partitioned', default=True, action='store_true', help='Whether or not it is partitioned')
     parser.add_argument('--no_lattn_partitioned', default=True, action='store_false', dest='lattn_partitioned', help='Whether or not it is partitioned')
     parser.add_argument('--lattn_combine_as_self', default=False, action='store_true', help='Whether or not the layer uses concatenation. False means it does')
-    # currently unused - always assume 1/2 of pattn
-    #parser.add_argument('--lattn_d_positional', default=512, type=int, help='Dimension for the positional embedding')
+    parser.add_argument('--lattn_d_positional', default=0, type=int, help='Without pattn, concatenate a sinusoidal position embedding of this size to the lattn input and partition the lattn into content & position.  0 means no positions.  With pattn, the position half of the pattn output is used instead')
     parser.add_argument('--lattn_d_l', default=32, type=int, help='Number of labels')
     parser.add_argument('--lattn_attention_dropout', default=0.2, type=float, help='Dropout for attention layer')
     parser.add_argument('--lattn_d_ff', default=2048, type=int, help='Dimension of the Feed-forward layer')

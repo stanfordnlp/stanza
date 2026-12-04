@@ -10,6 +10,7 @@ from stanza.models.common.utils import set_random_seed
 from stanza.models.constituency import parse_transitions
 from stanza.tests import *
 from stanza.tests.constituency import test_parse_transitions
+from stanza.models.constituency.trainer import Trainer
 from stanza.tests.constituency.test_trainer import build_trainer
 
 pytestmark = [pytest.mark.pipeline, pytest.mark.travis]
@@ -315,7 +316,57 @@ def test_lattn_combine_as_self(pretrain_file):
     model = build_model(pretrain_file, '--lattn_d_proj', '64', '--lattn_d_l', '16', '--lattn_combine_as_self', '--no_lattn_partitioned')
     run_forward_checks(model)
 
-@pytest.mark.parametrize("extra_args", [[], ['--no_lattn_combined_input'], ['--lattn_combine_as_self'], ['--lattn_q_as_matrix']])
+def test_lattn_without_pattn(pretrain_file):
+    """
+    Without pattn, the lattn reads the base word inputs, with or without positions
+    """
+    model = build_model(pretrain_file, '--pattn_num_layers', '0', '--lattn_d_proj', '64', '--lattn_d_l', '16')
+    assert model.partitioned_transformer_module is None
+    assert model.label_attention_module is not None
+    assert model.lattn_position is None
+    assert not model.label_attention_module.label_attention.partitioned
+    run_forward_checks(model)
+
+    model = build_model(pretrain_file, '--pattn_num_layers', '0', '--lattn_d_proj', '64', '--lattn_d_l', '16', '--lattn_d_positional', '32')
+    assert model.lattn_position is not None
+    assert model.label_attention_module.label_attention.partitioned
+    assert model.label_attention_module.label_attention.d_positional == 32
+    run_forward_checks(model)
+
+    model = build_model(pretrain_file, '--pattn_num_layers', '0', '--lattn_d_proj', '64', '--lattn_d_l', '16', '--lattn_d_positional', '32', '--lattn_combine_as_self')
+    run_forward_checks(model)
+
+def test_lattn_without_pattn_save_load(pretrain_file, tmp_path):
+    """
+    The position encoding is not saved, and is rebuilt when the model is loaded
+    """
+    trainer = build_trainer(pretrain_file, '--no_multistage', '--pattn_num_layers', '0', '--hidden_size', '128', '--use_lattn',
+                            '--lattn_d_proj', '64', '--lattn_d_l', '16', '--lattn_d_positional', '32')
+    save_name = str(tmp_path / "lattn.pt")
+    trainer.save(save_name)
+    loaded = Trainer.load(save_name)
+    assert loaded.model.lattn_position is not None
+    trainer.model.eval()
+    loaded.model.eval()
+    words = list(zip(["Unban", "Mox", "Opal"], ["VB", "NNP", "NNP"]))
+    with torch.no_grad():
+        original = torch.stack([node.hx for node in trainer.model.initial_state_from_words([words])[0].word_queue])
+        reloaded = torch.stack([node.hx for node in loaded.model.initial_state_from_words([words])[0].word_queue])
+    assert torch.allclose(original, reloaded)
+
+def test_lattn_follows_saved_weights(pretrain_file, tmp_path):
+    """
+    A model saved without label attention weights loads without label attention, whatever the args say
+    """
+    trainer = build_trainer(pretrain_file, '--no_multistage', '--pattn_num_layers', '0', '--hidden_size', '128', '--no_use_lattn')
+    assert trainer.model.label_attention_module is None
+    save_name = str(tmp_path / "no_lattn.pt")
+    trainer.save(save_name)
+    loaded = Trainer.load(save_name, args={'use_lattn': True, 'lattn_d_proj': 64, 'lattn_d_l': 16})
+    assert loaded.model.label_attention_module is None
+
+@pytest.mark.parametrize("extra_args", [[], ['--no_lattn_combined_input'], ['--lattn_combine_as_self'], ['--lattn_q_as_matrix'],
+                                        ['--pattn_num_layers', '0'], ['--pattn_num_layers', '0', '--lattn_d_positional', '32']])
 def test_lattn_batch_invariant(pretrain_file, extra_args):
     """
     In eval mode, a sentence's word queue should not depend on the other sentences in its batch
