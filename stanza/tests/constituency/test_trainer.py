@@ -386,6 +386,27 @@ class TestTrainer:
         with tempfile.TemporaryDirectory(dir=TEST_WORKING_DIR) as tmpdirname:
             self.run_multistage_tests(wordvec_pretrain_file, tmpdirname, use_lattn=True)
 
+    @pytest.mark.parametrize("extra_args", [[], ['--lattn_d_positional', '16']])
+    def test_multistage_lattn_no_pattn(self, wordvec_pretrain_file, extra_args):
+        """
+        Without pattn, the lattn reads the base word inputs and joins for the second half of training
+        """
+        with tempfile.TemporaryDirectory(dir=TEST_WORKING_DIR) as tmpdirname:
+            args = ['--multistage', '--pattn_num_layers', '0', '--lattn_d_proj', '16'] + extra_args
+            args, _ = self.run_train_test(wordvec_pretrain_file, tmpdirname, num_epochs=8, extra_args=args)
+            each_name = os.path.join(args['save_dir'], 'each_%02d.pt')
+
+            word_input_sizes = defaultdict(list)
+            for i in range(1, 9):
+                tr = trainer.Trainer.load(each_name % i, load_optimizer=True)
+                assert tr.model.partitioned_transformer_module is None
+                assert (tr.model.label_attention_module is not None) == (i > 3)
+                word_input_sizes[tr.model.word_input_size].append(i)
+            word_input_keys = sorted(word_input_sizes.keys())
+            assert len(word_input_keys) == 2
+            assert word_input_sizes[word_input_keys[0]] == [1, 2, 3]
+            assert word_input_sizes[word_input_keys[1]] == [4, 5, 6, 7, 8]
+
     def test_multistage_no_lattn(self, wordvec_pretrain_file):
         """
         Test a multistage training for a few iterations on the fake data
