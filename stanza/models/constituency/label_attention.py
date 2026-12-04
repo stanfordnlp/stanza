@@ -675,7 +675,7 @@ class LabelAttentionModule(nn.Module):
                                               attention_dropout,
                                               self.d_positional)
 
-        if not lattn_partitioned:
+        if self.d_positional == 0:
             self.lal_ff = PositionwiseFeedForward(self.ff_dim,
                                                   d_ff,
                                                   relu_dropout,
