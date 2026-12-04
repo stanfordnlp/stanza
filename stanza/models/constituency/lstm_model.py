@@ -433,7 +433,7 @@ class LSTMModel(BaseModel, nn.Module):
                                                                    self.args['lattn_d_ff'],
                                                                    self.args['lattn_relu_dropout'],
                                                                    self.args['lattn_partitioned'])
-                self.word_input_size = self.word_input_size + self.args['lattn_d_proj']*self.args['lattn_d_l']
+                self.word_input_size = self.word_input_size + self.label_attention_module.output_size
 
         self.rel_attn_forward = None
         self.rel_attn_reverse = None
@@ -836,7 +836,8 @@ class LSTMModel(BaseModel, nn.Module):
             if self.args['lattn_combined_input']:
                 labeled_representations = self.label_attention_module(all_word_inputs, tagged_word_lists)
             else:
-                labeled_representations = self.label_attention_module(partitioned_embeddings, tagged_word_lists)
+                # partitioned_embeddings is padded to the longest sentence, so take only each sentence's own rows
+                labeled_representations = self.label_attention_module([y[:x.shape[0], :] for x, y in zip(all_word_inputs, partitioned_embeddings)], tagged_word_lists)
             all_word_inputs = [torch.cat((x, y[:x.shape[0], :]), axis=1) for x, y in zip(all_word_inputs, labeled_representations)]
 
         if self.rel_attn_forward is not None or self.rel_attn_reverse is not None:

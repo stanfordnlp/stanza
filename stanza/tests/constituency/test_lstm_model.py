@@ -308,6 +308,30 @@ def test_lattn_partitioned(pretrain_file):
     run_forward_checks(model)
 
 
+def test_lattn_combine_as_self(pretrain_file):
+    model = build_model(pretrain_file, '--lattn_d_proj', '64', '--lattn_d_l', '16', '--lattn_combine_as_self')
+    run_forward_checks(model)
+
+    model = build_model(pretrain_file, '--lattn_d_proj', '64', '--lattn_d_l', '16', '--lattn_combine_as_self', '--no_lattn_partitioned')
+    run_forward_checks(model)
+
+@pytest.mark.parametrize("extra_args", [[], ['--no_lattn_combined_input'], ['--lattn_combine_as_self'], ['--lattn_q_as_matrix']])
+def test_lattn_batch_invariant(pretrain_file, extra_args):
+    """
+    In eval mode, a sentence's word queue should not depend on the other sentences in its batch
+    """
+    model = build_model(pretrain_file, '--lattn_d_proj', '64', '--lattn_d_l', '16', *extra_args)
+    assert model.label_attention_module is not None
+    model.eval()
+    short = list(zip(["Unban", "Mox", "Opal"], ["VB", "NNP", "NNP"]))
+    long = list(zip(["I", "want", "to", "unban", "Mox", "Opal", "now"], ["PRP", "VBP", "TO", "VB", "NNP", "NNP", "RB"]))
+    with torch.no_grad():
+        alone = model.initial_state_from_words([short])[0]
+        batched = model.initial_state_from_words([long, short, long])[1]
+    alone = torch.stack([node.hx for node in alone.word_queue])
+    batched = torch.stack([node.hx for node in batched.word_queue])
+    assert torch.allclose(alone, batched, atol=1e-5)
+
 def test_lattn_projection(pretrain_file):
     """
     Test with & without labeled attention layers
