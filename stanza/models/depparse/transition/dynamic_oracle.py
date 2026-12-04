@@ -45,7 +45,20 @@ top of stanza/utils/datasets/dataset_retagging.py
 
 from enum import Enum
 
+from stanza.models.depparse.transition.state import state_from_text
 from stanza.models.depparse.transition.transitions import Shift, ProjectiveLeft, NonprojectiveLeft, ProjectiveRight, NonprojectiveRight
+
+def sequence_is_legal(sequence):
+    """
+    Returns whether each transition of sequence is legal, following it from the start of the sentence
+    """
+    num_words = sum(1 for transition in sequence if isinstance(transition, Shift))
+    state = state_from_text([None] * num_words)
+    for transition in sequence:
+        if not transition.is_legal(state):
+            return False
+        state = transition.apply(state)
+    return True
 
 def fix_right_wrong_relation(gold_sequence, transition_idx, gold_transition, chosen_transition):
     """
@@ -107,6 +120,31 @@ def fix_left_wrong_relation_wrong_head(gold_sequence, transition_idx, gold_trans
     continuing the remaining sequence
     Note that this is different from attaching the wrong head in the right direction,
     as the remaining heads after a wrong right attach are different
+
+    However, attaching to the wrong head moves the top of the stack's
+    subtree into a different tree than the rest of the sequence expects.
+    If a later NonprojectiveLeft attaches a new top of the stack to a
+    word in the moved subtree, and the moved subtree is now part of the
+    new top's own subtree, that edge would make a cycle.  Some gold
+    edge of that cycle can't be built, and choosing which one to drop
+    and where to attach its word instead is ambiguous, so those
+    sequences are not repaired.
+
+    The smallest trees where this happens have five words.  For example,
+    with the gold heads 4 0 2 5 3, so 2 is the root, 3 attaches to 2,
+    5 to 3, 4 to 5, and 1 to 4, the gold sequence is
+
+      Shift Shift Shift PL Shift NPR(1) Shift PR NPL(3) Finalize
+
+    After the first three Shifts, the stack is 1 2 3, and PL attaches
+    3 to 2.  If the model chooses NPL(1) instead, attaching 3 to 1, the
+    rest of the sequence would still:
+
+      Shift NPR(1)   attach 1 to 4, so 3 is under 4
+      Shift PR       attach 4 to 5, so 3 is under 5
+      NPL(3)         attach 5 to 3: a cycle 3 -> 1 -> 4 -> 5 -> 3
+
+    In the gold tree, 3 is under 2 rather than 1, so 5 can attach to it.
     """
     # TODO: is it possible to choose a NonprojectiveLeft with the exact head we want?
     if isinstance(gold_transition, ProjectiveLeft):
@@ -122,10 +160,10 @@ def fix_left_wrong_relation_wrong_head(gold_sequence, transition_idx, gold_trans
     else:
         return None
 
-    #print(gold_transition, chosen_transition)
-    #print(gold_sequence)
     new_sequence = gold_sequence[:transition_idx] + [chosen_transition] + gold_sequence[transition_idx+1:]
-    #print(new_sequence)
+    # the moved subtree can make a later NonprojectiveLeft circular
+    if not sequence_is_legal(new_sequence):
+        return None
     return new_sequence
 
 def find_subtree_end(gold_sequence, current_index):
@@ -150,6 +188,16 @@ def find_subtree_end(gold_sequence, current_index):
     return current_index
 
 def fix_left_instead_of_shift_right_head(gold_sequence, transition_idx, gold_transition, chosen_transition):
+    """
+    The top of the stack was attached to the left instead of later
+    attaching to the right, so the sequence continues without that
+    right attachment
+
+    As with fix_left_wrong_relation_wrong_head, this moves the top of
+    the stack's subtree, which can make a later NonprojectiveLeft
+    circular.  Those sequences are not repaired, as which gold edge to
+    drop instead is ambiguous.
+    """
     if not isinstance(gold_transition, Shift):
         return None
     if not isinstance(chosen_transition, (ProjectiveLeft, NonprojectiveLeft)):
@@ -162,19 +210,23 @@ def fix_left_instead_of_shift_right_head(gold_sequence, transition_idx, gold_tra
     # this is clearly fixable by just ignoring that attachment
     if isinstance(gold_sequence[transition_idx+1], ProjectiveRight):
         new_sequence = gold_sequence[:transition_idx] + [chosen_transition, gold_sequence[transition_idx]] + gold_sequence[transition_idx+2:]
-        return new_sequence
-
-    if isinstance(gold_sequence[transition_idx+1], Shift):
+    elif isinstance(gold_sequence[transition_idx+1], Shift):
         current_index = find_subtree_end(gold_sequence, transition_idx+1)
         if current_index is None:
             return None
         # now we should have a single subtree and gold_sequence[current_index] is not a Shift
-        if isinstance(gold_sequence[current_index], ProjectiveRight):
-            # the case of a ProjectiveRight is the fixable case, as now the edge has been replaced with chosen_transition
-            # and there are no further errors being made when we build the rest of the tree
-            new_sequence = gold_sequence[:transition_idx] + [chosen_transition] + gold_sequence[transition_idx:current_index] + gold_sequence[current_index+1:]
-            return new_sequence
-    return None
+        if not isinstance(gold_sequence[current_index], ProjectiveRight):
+            return None
+        # the case of a ProjectiveRight is the fixable case, as now the edge has been replaced with chosen_transition
+        # and there are no further errors being made when we build the rest of the tree
+        new_sequence = gold_sequence[:transition_idx] + [chosen_transition] + gold_sequence[transition_idx:current_index] + gold_sequence[current_index+1:]
+    else:
+        return None
+
+    # the moved subtree can make a later NonprojectiveLeft circular
+    if not sequence_is_legal(new_sequence):
+        return None
+    return new_sequence
 
 def fix_right_instead_of_shift_right_head(gold_sequence, transition_idx, gold_transition, chosen_transition):
     """

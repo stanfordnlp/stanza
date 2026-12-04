@@ -198,18 +198,24 @@ class NonprojectiveLeft():
         state.transitions.append(self)
         state.current_heads.pop(-1)
 
-        word_idx = self.word_idx
+        # follow the heads up from word_idx to the head of its subtree
         # out_degree is head, which should be either 0 (no head) or 1 (has a head)
-        # checked is a sanity check for if someone feeds in a circular graph
-        checked = 0
+        # a word seen twice means this transition was applied when it was not
+        # legal, as word_idx was in the subtree of the top of the stack
+        word_idx = self.word_idx
+        path = [word_idx]
+        seen = {word_idx}
         while state.parsed_graph.out_degree(word_idx) > 0:
-            checked += 1
-            if checked > state.num_words:
-                raise AssertionError("Found a circular graph!")
             for successor in state.parsed_graph.successors(word_idx):
                 word_idx = successor
                 # there should only be one
                 break
+            if word_idx in seen:
+                cycle = path[path.index(word_idx):] + [word_idx]
+                raise AssertionError("Found a circular graph applying %s: %s\n  words: %s\n  transitions: %s" %
+                                     (self, " -> ".join(str(x) for x in cycle), state.text, state.transitions))
+            path.append(word_idx)
+            seen.add(word_idx)
         head_idx = state.current_heads.index(word_idx)
         # word_idx's subtree, rooted at heads[head_idx], may have a new
         # embedding.  everything before it on the stack is unchanged

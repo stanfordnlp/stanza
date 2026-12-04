@@ -11,7 +11,7 @@ from stanza.models.common.utils import build_nonlinearity, unsort
 from stanza.models.common.vocab import VOCAB_PREFIX_SIZE
 from stanza.models.depparse.model import BaseParser, EmbeddingParser
 from stanza.models.depparse.transition import dynamic_oracle
-from stanza.models.depparse.transition.state import state_from_text, states_from_data_batch, BatchEmbeddings, TransitionLSTMEmbedding, SubtreeLSTMEmbedding
+from stanza.models.depparse.transition.state import describe_state, state_from_text, states_from_data_batch, BatchEmbeddings, TransitionLSTMEmbedding, SubtreeLSTMEmbedding
 from stanza.models.depparse.transition.transitions import Shift, Finalize, ProjectiveLeft, ProjectiveRight, NonprojectiveLeft, NonprojectiveRight
 
 # A few notes on some experiments crossvalidating the hyperparameters for this model
@@ -852,7 +852,8 @@ class TransitionParser(EmbeddingParser):
             for state, gold_transition, chosen_transition in zip(states, gold_transitions, chosen_transitions):
                 # the learning uses the output states for training
                 # the chosen transition should always be legal, though
-                assert chosen_transition.is_legal(state)
+                if not chosen_transition.is_legal(state):
+                    raise AssertionError("Model chose illegal transition %s\n  %s" % (chosen_transition, describe_state(state)))
 
                 repair, new_sequence = dynamic_oracle.repair(state, gold_transition, chosen_transition)
                 repairs_used[repair] += 1
@@ -860,6 +861,10 @@ class TransitionParser(EmbeddingParser):
                     state = state._replace(gold_sequence=new_sequence)
                     transitions.append(chosen_transition)
                 else:
+                    # the gold sequence may have been changed by earlier repairs,
+                    # so this checks that those repairs left it legal
+                    if not gold_transition.is_legal(state):
+                        raise AssertionError("Gold sequence has illegal transition %s\n  %s" % (gold_transition, describe_state(state)))
                     transitions.append(gold_transition)
                 new_states.append(state)
 

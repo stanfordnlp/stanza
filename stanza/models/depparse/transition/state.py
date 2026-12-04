@@ -32,11 +32,12 @@ BatchEmbeddings = namedtuple('BatchEmbeddings', 'words dependents')
 # transition_lstm_embeddings is a list of the above TransitionLSTMEmbedding namedtuple - one per transition
 # batch_embeddings is the BatchEmbeddings for this state's batch,
 #   and sentence_offset is the row of this sentence's word 0 in those tensors
+# text is the words of the sentence, if known, for error messages
 State = namedtuple('State', ['transitions', 'parsed_graph', 'word_position', 'num_words', 'current_heads',
                              'gold_graph', 'gold_sequence', 'word_embeddings', 'subtree_embeddings',
                              'transition_lstm_embeddings', 'subtree_lstm_embeddings',
-                             'batch_embeddings', 'sentence_offset'],
-                   defaults=[None, None])
+                             'batch_embeddings', 'sentence_offset', 'text'],
+                   defaults=[None, None, None])
 
 def is_nonproj(gold_graph, node, pred):
     for middle in range(node+1, pred):
@@ -132,6 +133,28 @@ def build_gold_sequence(gold_graph):
 
     return state.transitions
 
+def describe_state(state):
+    """
+    A description of a state for error messages: the sentence, the gold
+    tree and sequence if known, and what has been applied so far
+    """
+    lines = []
+    if state.text is not None:
+        lines.append("words: %s" % " ".join("%d:%s" % (idx+1, word) for idx, word in enumerate(state.text)))
+    if state.gold_graph is not None:
+        heads = [next(iter(state.gold_graph.successors(idx)), None) for idx in range(1, state.num_words+1)]
+        lines.append("gold heads: %s" % heads)
+        try:
+            lines.append("original gold sequence: %s" % build_gold_sequence(state.gold_graph))
+        except (AssertionError, ValueError) as e:
+            lines.append("could not rebuild the original gold sequence: %s" % e)
+    if state.gold_sequence is not None:
+        lines.append("current gold sequence: %s" % state.gold_sequence)
+    lines.append("transitions applied: %s" % state.transitions)
+    lines.append("word position: %d  current heads: %s" % (state.word_position, state.current_heads))
+    lines.append("parsed edges (dependent, head): %s" % sorted(state.parsed_graph.edges()))
+    return "\n  ".join(lines)
+
 def state_from_graph(gold_graph):
     transitions = []
     empty_graph = nx.DiGraph()
@@ -160,7 +183,7 @@ def states_from_heads(heads, deprels, texts, sentlens):
         for word_idx in range(sentlen):
             gold_graph.add_edge(word_idx+1, head[word_idx], deprel=deprel[word_idx])
         try:
-            states.append(state_from_graph(gold_graph))
+            states.append(state_from_graph(gold_graph)._replace(text=text))
         except ValueError as e:
             raise ValueError("Found an error building a sequence from:\n%s\n%s\n%s" % (text, head, deprel)) from e
     return states
@@ -182,4 +205,4 @@ def state_from_text(text):
     transitions = []
     num_words = len(text)
     empty_graph = nx.DiGraph()
-    return State(transitions, empty_graph, 0, num_words, [], None, None, None, None, [], [])
+    return State(transitions, empty_graph, 0, num_words, [], None, None, None, None, [], [], text=text)
