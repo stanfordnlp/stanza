@@ -11,6 +11,13 @@ generic extract_bert_embeddings path tokenizes them.  This includes
 replacing words which the tokenizer turns into no pieces at all; those
 are counted separately.
 
+PhoBERT is tokenized the way extract_phobert_embeddings tokenizes it,
+where a piece ending in @@ continues into the next piece.  The models
+use the first piece of each word for PhoBERT, and piece pooling is not
+implemented for it, but the counts still show how much pooling could
+matter.  Sentences where the pieces do not split into the same number
+of words as the sentence are skipped, with a warning.
+
   python3 -m stanza.utils.constituency.count_word_pieces data/constituency/*_train.mrg
 
 Each file uses the default transformer for its language, as chosen by
@@ -26,19 +33,24 @@ import argparse
 from collections import Counter
 import os
 
-from stanza.models.common.bert_embedding import fix_blank_tokens, load_tokenizer
+import logging
+
+from stanza.models.common.bert_embedding import fix_blank_tokens, load_tokenizer, tokenize_manual
 from stanza.models.constituency import tree_reader
 from stanza.resources.default_packages import TRANSFORMERS
 
+logger = logging.getLogger('stanza')
+
 BATCH_SIZE = 1000
+
+def is_phobert(model_name):
+    return model_name.startswith("vinai/phobert")
 
 def needs_other_extraction(model_name):
     """
-    Models which extract_bert_embeddings handles with a model-specific path
-
-    Piece pooling is not implemented for these
+    Models which extract_bert_embeddings handles with a model-specific path which this script does not count
     """
-    return model_name.startswith("vinai/phobert") or 'bart' in model_name or "xlnet" in model_name or "LLaMA" in model_name
+    return 'bart' in model_name or "xlnet" in model_name or "LLaMA" in model_name
 
 def language_from_filename(filename):
     return os.path.split(filename)[1].split("_")[0]
@@ -69,30 +81,61 @@ def piece_counts(tokenizer, sentences):
         counts = count(sentences)
     return counts, blank
 
-def word_pieces(tokenizer, word):
+def phobert_piece_counts(model_name, tokenizer, sentences):
+    """
+    Count the pieces for each word in each sentence, as extract_phobert_embeddings splits them
+
+    A word starts at the first piece and at each piece after one
+    which does not end in @@.  Returns the counts, with None for any
+    sentence whose pieces split into a different number of words
+    """
+    counts = []
+    for sentence in sentences:
+        pieces, _ = tokenize_manual(model_name, sentence, tokenizer)
+        sentence_counts = []
+        for idx, piece in enumerate(pieces):
+            if idx == 0 or not pieces[idx-1].endswith("@@"):
+                sentence_counts.append(0)
+            sentence_counts[-1] += 1
+        counts.append(sentence_counts if len(sentence_counts) == len(sentence) else None)
+    return counts
+
+def word_pieces(tokenizer, word, model_name=None):
     """
     The pieces of a single word, tokenized the same way as in a sentence
     """
+    if model_name is not None and is_phobert(model_name):
+        return tokenize_manual(model_name, [word], tokenizer)[0]
     input_ids = tokenizer([word], is_split_into_words=True, add_special_tokens=False).input_ids
     return tokenizer.convert_ids_to_tokens(input_ids)
 
-def count_treebank(filename, tokenizer):
+def count_treebank(filename, tokenizer, model_name=None):
     trees = tree_reader.read_treebank(filename)
     sentences = [tree.leaf_labels() for tree in trees]
 
     histogram = Counter()
     multi_piece_words = Counter()
     blank = 0
+    skipped = 0
     for start in range(0, len(sentences), BATCH_SIZE):
         batch = sentences[start:start+BATCH_SIZE]
-        counts, batch_blank = piece_counts(tokenizer, batch)
-        blank += batch_blank
+        if model_name is not None and is_phobert(model_name):
+            counts = phobert_piece_counts(model_name, tokenizer, batch)
+        else:
+            counts, batch_blank = piece_counts(tokenizer, batch)
+            blank += batch_blank
         for sentence, sentence_counts in zip(batch, counts):
+            if sentence_counts is None:
+                skipped += 1
+                continue
             histogram.update(sentence_counts)
             multi_piece_words.update(word for word, num_pieces in zip(sentence, sentence_counts) if num_pieces > 1)
 
+    if skipped > 0:
+        logger.warning("%s: skipped %d sentences whose pieces did not split into the same number of words", filename, skipped)
+
     return {
-        'sentences': len(sentences),
+        'sentences': len(sentences) - skipped,
         'histogram': histogram,
         'multi_piece_words': multi_piece_words,
         'blank': blank,
@@ -135,18 +178,18 @@ def main(args=None):
                 rows.append("| %s | no default transformer for %s |" % (name, language))
                 continue
         if needs_other_extraction(model_name):
-            rows.append("| %s | %s | piece pooling is not implemented for this transformer |" % (name, model_name))
+            rows.append("| %s | %s | this script does not count pieces for this transformer |" % (name, model_name))
             continue
         if model_name not in tokenizers:
             tokenizers[model_name] = load_tokenizer(model_name)
         tokenizer = tokenizers[model_name]
 
-        result = count_treebank(filename, tokenizer)
+        result = count_treebank(filename, tokenizer, model_name)
         rows.append(format_row(name, model_name, result))
         if args.show > 0:
             lines = ["%s: most frequent multi-piece words" % name]
             for word, count in result['multi_piece_words'].most_common(args.show):
-                lines.append("  %6d  %s  %s" % (count, word, " ".join(word_pieces(tokenizer, word))))
+                lines.append("  %6d  %s  %s" % (count, word, " ".join(word_pieces(tokenizer, word, model_name))))
             examples.append("\n".join(lines))
 
     print(HEADER)
