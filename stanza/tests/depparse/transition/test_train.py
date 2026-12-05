@@ -49,6 +49,15 @@ class TestParser:
         assert trainer.model.distance_embedding.weight.shape[1] == 12
         assert trainer.model.stack_position_embedding.weight.shape[1] == 12
 
+    def test_train_arc_attention(self, tmp_path, wordvec_pretrain_file):
+        """
+        Test training with the attention over the arcs already built, then reloading the model
+        """
+        trainer = run_training(tmp_path, wordvec_pretrain_file, TRAIN_DATA, DEV_DATA, model_type="transition",
+                               extra_args=['--transition_arc_attention', '--transition_arc_attention_dim', '16', '--transition_arc_attention_heads', '2'])
+        assert trainer.model.use_arc_attention
+        assert trainer.model.arc_null.shape == (16,)
+
     def test_train_lookahead(self, tmp_path, wordvec_pretrain_file):
         """
         Test training with the next word in the buffer as a feature, then reloading the model

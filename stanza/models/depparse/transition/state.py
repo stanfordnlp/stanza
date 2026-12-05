@@ -24,7 +24,9 @@ SubtreeLSTMEmbedding = namedtuple('SubtreeLSTMEmbedding', 'h0 c0 row')
 # and, with the NONE subtree combination, the dependent halves of
 # merge_words_left and then merge_words_right applied to every word,
 # stacked into one (2 * batch * max_len) x merge_dim table
-BatchEmbeddings = namedtuple('BatchEmbeddings', 'words dependents')
+# arc_words: with --transition_arc_attention, the dependent and head
+#   projections of every word for the arc representations, side by side
+BatchEmbeddings = namedtuple('BatchEmbeddings', 'words dependents arc_words', defaults=[None])
 
 # transitions and parsed_graph represent the current state of a parse
 # gold_graph and gold_sequence are gold, if that information exists

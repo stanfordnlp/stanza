@@ -1,7 +1,7 @@
 import pytest
 import torch
 
-from stanza.models.depparse.transition.model import attachment_candidates, candidate_positions, distance_bucket, TransitionParser
+from stanza.models.depparse.transition.model import attachment_candidates, candidate_positions, candidate_slots, distance_bucket, TransitionParser
 from stanza.models.depparse.transition.model import MAX_STACK_DEPTH, STACK_ATTACHED_WORD, STACK_TOP_SUBTREE
 from stanza.models.depparse.transition.state import state_from_text
 from stanza.models.depparse.transition.transitions import ProjectiveLeft, NonprojectiveLeft, ProjectiveRight, NonprojectiveRight
@@ -112,6 +112,10 @@ def transition_model(tmp_path_factory):
 @pytest.fixture(scope="module")
 def position_model(tmp_path_factory):
     return build_transition_model(tmp_path_factory.mktemp("position_model"), ["--transition_distance", "--transition_stack_position"])
+
+@pytest.fixture(scope="module")
+def arc_model(tmp_path_factory):
+    return build_transition_model(tmp_path_factory.mktemp("arc_model"), ["--transition_arc_attention", "--transition_arc_attention_dim", "16", "--transition_arc_attention_heads", "2"])
 
 @pytest.fixture(scope="module")
 def lookahead_model(tmp_path_factory):
@@ -268,3 +272,93 @@ def candidates_word(candidates, col):
     cols = candidates.left_cols + candidates.right_cols
     words = candidates.left_words + candidates.right_words
     return words[cols.index(col)]
+
+def test_candidate_slots():
+    """
+    Each candidate's position among its own state's candidates, left attachments first
+    """
+    states = [build_state(heads, word_position) for heads, word_position in STATES]
+    slots = candidate_slots(states)
+    candidates = attachment_candidates(states)
+    assert len(slots) == len(candidates.left_words) + len(candidates.right_words)
+    # left: words 1..6 of the first state, then words 1..7 of the third
+    # right: heads 1 and 3 of the first state, then head 2 of the third
+    assert slots == list(range(6)) + list(range(7)) + [6, 7] + [7]
+
+def add_arcs(state, arcs):
+    """
+    Add (dependent, head, relation) arcs to the state's parsed graph
+    """
+    for dependent, head, relation in arcs:
+        state.parsed_graph.add_edge(dependent, head, deprel=relation)
+    return state
+
+def test_forward_arc_attention(arc_model):
+    """
+    Each attachment score uses the words and relations of the arcs already in the parse
+    """
+    torch.manual_seed(1234)
+    model = arc_model
+    first, second = model.relations[0], model.relations[1]
+    heads, word_position = STATES[0]
+    state, word_embeddings = state_with_embeddings(model, heads, word_position)
+    # words 2, 4, 5 are already attached to the heads on the stack
+    state = add_arcs(state, [(2, 3, first), (4, 6, second), (5, 6, first)])
+    candidates = attachment_candidates([state])
+    scores = model.forward([state])[0]
+
+    arc_words = {2, 3, 4, 5, 6}
+    relation_rows = sorted({model.relation_to_id[first], model.relation_to_id[second]})
+    for word, col in zip(candidates.left_words + candidates.right_words, candidates.left_cols + candidates.right_cols):
+        score = scores.output_hx[0, col]
+        assert used_words(score, word_embeddings) == {word, heads[-1]} | arc_words
+        relation_grad, null_grad = torch.autograd.grad(score, [model.arc_relation_embedding.weight, model.arc_null], retain_graph=True)
+        assert torch.nonzero(relation_grad.norm(dim=1)).squeeze(1).tolist() == relation_rows
+        assert null_grad.norm() > 0
+
+def test_forward_arc_attention_no_arcs(arc_model):
+    """
+    With no arcs yet, the candidates attend to arc_null alone
+    """
+    torch.manual_seed(1234)
+    model = arc_model
+    state, word_embeddings = state_with_embeddings(model, [1, 2], 2)
+    candidates = attachment_candidates([state])
+    scores = model.forward([state])[0]
+    for word, col in zip(candidates.left_words + candidates.right_words, candidates.left_cols + candidates.right_cols):
+        score = scores.output_hx[0, col]
+        assert torch.isfinite(score)
+        assert used_words(score, word_embeddings) == {word, 2}
+        # the relation embeddings aren't used at all
+        relation_grad, null_grad = torch.autograd.grad(score, [model.arc_relation_embedding.weight, model.arc_null], retain_graph=True, allow_unused=True)
+        assert relation_grad is None
+        assert null_grad.norm() > 0
+
+def test_forward_arc_attention_separate_states(arc_model):
+    """
+    In a batch, each state's candidates only attend to that state's own arcs
+    """
+    torch.manual_seed(1234)
+    model = arc_model
+    num_words = 8
+    word_embeddings = torch.randn(2, num_words + 1, model.args['hidden_dim'] * 2, requires_grad=True)
+    text = [["w%d" % idx for idx in range(num_words)]] * 2
+    states = model.build_initial_states(None, None, text, word_embeddings, [num_words + 1] * 2)
+    relation = model.relations[0]
+    first = add_arcs(states[0]._replace(current_heads=[1, 3], word_position=4), [(2, 3, relation), (4, 3, relation)])
+    second = add_arcs(states[1]._replace(current_heads=[5, 7], word_position=7), [(6, 7, relation), (1, 5, relation)])
+    states = [first, second]
+    candidates = attachment_candidates(states)
+    scores = model.forward(states)[0]
+
+    expected_arc_words = [{2, 3, 4}, {1, 5, 6, 7}]
+    cols = candidates.left_cols + candidates.right_cols
+    words = candidates.left_words + candidates.right_words
+    for state_idx, col, word in zip(candidates.left_states + candidates.right_states, cols, words):
+        score = scores.output_hx[state_idx, col]
+        grad = torch.autograd.grad(score, word_embeddings, retain_graph=True)[0]
+        other = 1 - state_idx
+        # nothing from the other sentence
+        assert grad[other].norm() == 0
+        used = set(torch.nonzero(grad[state_idx].norm(dim=1)).squeeze(1).tolist())
+        assert used == {word, states[state_idx].current_heads[-1]} | expected_arc_words[state_idx]

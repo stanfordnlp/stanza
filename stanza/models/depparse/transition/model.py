@@ -219,6 +219,23 @@ MAX_STACK_DEPTH = 4
 STACK_TOP_SUBTREE = MAX_STACK_DEPTH + 1
 NUM_STACK_POSITIONS = STACK_TOP_SUBTREE + 1
 
+def candidate_slots(states):
+    """
+    Returns the position of each attachment candidate among its own state's candidates
+
+    The candidates are in the same order as attachment_candidates:
+    the left attachments of each state, then the right attachments.
+    Within a state, the left attachments come first.
+    """
+    left_slots, right_slots = [], []
+    for state in states:
+        num_heads = len(state.current_heads)
+        if num_heads <= 1:
+            continue
+        left_slots.extend(range(state.word_position))
+        right_slots.extend(range(state.word_position, state.word_position + num_heads - 1))
+    return left_slots + right_slots
+
 def candidate_positions(states):
     """
     Returns the distance buckets and stack positions of the attachment candidates
@@ -315,7 +332,25 @@ class TransitionParser(EmbeddingParser):
         if self.use_stack_position:
             self.stack_position_embedding = nn.Embedding(NUM_STACK_POSITIONS, self.args['transition_position_dim'])
             position_dim += self.args['transition_position_dim']
-        self.merge_hidden_dim = self.transition_hidden_dim + self.args['hidden_dim'] + lookahead_dim + self.merge_words_output_dim + position_dim
+        # attachment candidates can also attend to the arcs already in the parse
+        self.use_arc_attention = self.args.get('transition_arc_attention', False)
+        arc_attention_dim = 0
+        if self.use_arc_attention:
+            arc_attention_dim = self.args['transition_arc_attention_dim']
+            # each arc is ReLU(dependent projection + head projection + relation embedding)
+            self.arc_dependent = nn.Linear(self.args['hidden_dim'] * 2, arc_attention_dim)
+            self.arc_head = nn.Linear(self.args['hidden_dim'] * 2, arc_attention_dim, bias=False)
+            self.arc_relation_embedding = nn.Embedding(len(self.relations), arc_attention_dim)
+            # every state can attend to this, so states with no arcs yet
+            # still have something to attend to.  the attention starts with
+            # zero biases, and its output goes into a ReLU, which has no
+            # gradient at 0, so unlike the LSTM start vectors this can't
+            # be initialized to zeros
+            self.arc_null = nn.Parameter(torch.randn(arc_attention_dim) * 0.1)
+            # the queries come from the merged words of each candidate
+            self.arc_query = nn.Linear(self.merge_words_output_dim, arc_attention_dim)
+            self.arc_attention = nn.MultiheadAttention(arc_attention_dim, self.args['transition_arc_attention_heads'], batch_first=True)
+        self.merge_hidden_dim = self.transition_hidden_dim + self.args['hidden_dim'] + lookahead_dim + self.merge_words_output_dim + position_dim + arc_attention_dim
         # Splitting this into a left and right version is close,
         # but seems to be somewhat more accurate than one layer
         #  5 model dev avg LAS  baseline  merge-two-sides
@@ -475,6 +510,75 @@ class TransitionParser(EmbeddingParser):
         dependents = self.gather_subtree_embeddings(states, state_idxs, word_idxs)
         return torch.cat([nn.functional.linear(dependents[:num_left], self.merge_words_left.weight[:, :hidden_dim]),
                           nn.functional.linear(dependents[num_left:], self.merge_words_right.weight[:, :hidden_dim])], dim=0)
+
+    def arc_representations(self, states, arc_states, arc_dependents, arc_heads, arc_index):
+        """
+        Returns ReLU(dependent projection + head projection + relation embedding) for each arc
+
+        arc_index has rows for the state, slot, dependent row, head row,
+        and relation of each arc, where the rows are in the batch's table
+        of words.  When the states share a batch, the word projections
+        were computed once in build_initial_states.  Otherwise, the words
+        arc_dependents and arc_heads are projected here
+        """
+        attention_dim = self.args['transition_arc_attention_dim']
+        batch_embeddings = self.shared_batch_embeddings(states)
+        if batch_embeddings is not None and batch_embeddings.arc_words is not None:
+            dependents = batch_embeddings.arc_words[arc_index[2], :attention_dim]
+            heads = batch_embeddings.arc_words[arc_index[3], attention_dim:]
+        else:
+            dependents = self.arc_dependent(self.gather_word_embeddings(states, arc_states, arc_dependents))
+            heads = self.arc_head(self.gather_word_embeddings(states, arc_states, arc_heads))
+        return torch.relu(dependents + heads + self.arc_relation_embedding(arc_index[4]))
+
+    def attend_to_arcs(self, states, merged, candidate_states, candidate_slots):
+        """
+        Returns the attention of each attachment candidate over the arcs already in its state
+
+        merged is the merged words of each candidate, left candidates
+        then right candidates, which become the queries.  Each state's
+        arcs, after a learned arc_null which every state has, are the
+        keys and values.  The queries and arcs are padded by state, so
+        each step is one batch of attention.
+        """
+        device = merged.device
+        num_states = len(states)
+        attention_dim = self.args['transition_arc_attention_dim']
+
+        arc_states, arc_slots, arc_dependents, arc_heads, arc_relations = [], [], [], [], []
+        dependent_rows, head_rows = [], []
+        max_arcs = 0
+        for state_idx, state in enumerate(states):
+            edges = state.parsed_graph.edges(data='deprel')
+            if len(edges) == 0:
+                continue
+            dependents, heads, relations = zip(*edges)
+            arc_states.extend([state_idx] * len(dependents))
+            # slot 0 is arc_null
+            arc_slots.extend(range(1, len(dependents) + 1))
+            arc_dependents.extend(dependents)
+            arc_heads.extend(heads)
+            arc_relations.extend(self.relation_to_id[relation] for relation in relations)
+            offset = state.sentence_offset if state.sentence_offset is not None else 0
+            dependent_rows.extend(offset + dependent for dependent in dependents)
+            head_rows.extend(offset + head for head in heads)
+            max_arcs = max(max_arcs, len(dependents))
+
+        arcs = self.arc_null.view(1, 1, -1).expand(num_states, max_arcs + 1, attention_dim)
+        padding = torch.ones(num_states, max_arcs + 1, dtype=torch.bool, device=device)
+        padding[:, 0] = False
+        if len(arc_states) > 0:
+            arc_index = get_long_tensor_deferred([arc_states, arc_slots, dependent_rows, head_rows, arc_relations], device)
+            representations = self.arc_representations(states, arc_states, arc_dependents, arc_heads, arc_index)
+            arcs = torch.index_put(arcs, (arc_index[0], arc_index[1]), representations)
+            padding = torch.index_put(padding, (arc_index[0], arc_index[1]), padding.new_zeros(()))
+
+        queries = self.arc_query(merged)
+        max_candidates = max(len(state.current_heads) - 1 + state.word_position for state in states)
+        padded_queries = queries.new_zeros(num_states, max_candidates, attention_dim)
+        padded_queries = torch.index_put(padded_queries, (candidate_states, candidate_slots), queries)
+        context, _ = self.arc_attention(padded_queries, arcs, arcs, key_padding_mask=padding, need_weights=False)
+        return context[candidate_states, candidate_slots]
 
     @staticmethod
     def fill_rows(num_states, present_states, embeddings, default):
@@ -663,6 +767,8 @@ class TransitionParser(EmbeddingParser):
             index_rows = [left_states + right_states, left_cols + right_cols, left_tops + right_tops]
             if self.use_distance or self.use_stack_position:
                 index_rows.extend(candidate_positions(states))
+            if self.use_arc_attention:
+                index_rows.append(candidate_slots(states))
             candidate_index = get_long_tensor_deferred(index_rows, device)
             candidate_states, candidate_cols, candidate_tops = candidate_index[:3]
 
@@ -692,6 +798,18 @@ class TransitionParser(EmbeddingParser):
                 position_embeddings.append(self.stack_position_embedding(candidate_index[4]))
             if len(position_embeddings) > 0:
                 position_embeddings = torch.cat(position_embeddings, dim=1)
+
+            # each candidate attends to the arcs already built in its state
+            # the queries use the merged words, before the position embeddings
+            if self.use_arc_attention:
+                arc_context = self.attend_to_arcs(states, torch.cat([left_merged, right_merged], dim=0),
+                                                  candidate_states, candidate_index[-1])
+                if len(position_embeddings) > 0:
+                    position_embeddings = torch.cat([position_embeddings, arc_context], dim=1)
+                else:
+                    position_embeddings = arc_context
+
+            if len(position_embeddings) > 0:
                 left_merged = torch.cat([left_merged, position_embeddings[:num_left]], dim=1)
                 right_merged = torch.cat([right_merged, position_embeddings[num_left:]], dim=1)
 
@@ -1154,7 +1272,11 @@ class TransitionParser(EmbeddingParser):
             hidden_dim = self.args['hidden_dim'] * 2
             dependents = torch.cat([nn.functional.linear(words, self.merge_words_left.weight[:, :hidden_dim]),
                                     nn.functional.linear(words, self.merge_words_right.weight[:, :hidden_dim])], dim=0)
-        batch_embeddings = BatchEmbeddings(words, dependents)
+        arc_words = None
+        if self.use_arc_attention:
+            # the arc representations use these projections of each word
+            arc_words = torch.cat([self.arc_dependent(words), self.arc_head(words)], dim=1)
+        batch_embeddings = BatchEmbeddings(words, dependents, arc_words)
         for state_idx, (state, lstm_output, sentlen) in enumerate(zip(states, lstm_outputs, sentlens)):
             # the sentences are all prepended with root
             # which is fine, since we need an embedding for word 0
