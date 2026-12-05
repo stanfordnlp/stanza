@@ -798,9 +798,17 @@ TRANSFORMERS = {
     # but they require different tokenizers instead of being
     # plug & play
     #
-    # Constitutency scores on ALT (in-order)
-    # no bert: 90.68 dev, 91.40 test
-    # rinna:   91.54 dev, 91.89 test
+    # Constitutency scores on ALT (in-order, with peft)
+    # no bert: 90.68 dev
+    # rinna:   93.23 dev
+    #
+    # POS scores on GSD, alltags:
+    # no bert: 97.58 dev, 97.76 test
+    # rinna:   97.84 dev, 98.03 test
+    #
+    # depparse scores on GSD, LAS:
+    # no bert: 95.15 dev, 94.15 test
+    # rinna:   95.87 dev, 95.14 test
     "ja": "rinna/japanese-roberta-base",
 
     # ka / Georgian

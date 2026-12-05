@@ -13,6 +13,18 @@ BERT_ARGS = {
     "vinai/phobert-large": { "use_fast": True },
 }
 
+# The rinna Japanese transformers.  They were pretrained on Japanese
+# text, which has no spaces, so the space marker which the tokenizer's
+# is_split_into_words puts before each word is left out.  Their model
+# card also says to lowercase the text, start each sentence with [CLS],
+# and number the positions from 0.  See tokenize_rinna
+RINNA_MODELS = ("rinna/japanese-roberta-base",)
+
+SPACE_MARKER = "\u2581"
+
+def is_rinna_model(model_name):
+    return model_name in RINNA_MODELS
+
 class TextTooLongError(ValueError):
     """
     A text was too long for the underlying model (possibly BERT)
@@ -439,7 +451,7 @@ def extract_xlnet_embeddings(model_name, tokenizer, model, data, device, keep_en
 
     return processed
 
-def build_cloned_features(model, tokenizer, attention_tensor, id_tensor, detach, bert_layer_mix, device):
+def build_cloned_features(model, tokenizer, attention_tensor, id_tensor, detach, bert_layer_mix, device, position_zero=False):
     """
     Extract an embedding from the given transformer for a certain attention mask and tokens range
 
@@ -452,9 +464,16 @@ def build_cloned_features(model, tokenizer, attention_tensor, id_tensor, detach,
     TODO: at least two upgrades are very relevant
       1) cut off some overlap at the end as well
       2) use this on the phobert, bart, and xln versions as well
+
+    If position_zero, the position ids of each section start from 0
     """
+    def position_kwargs(ids):
+        if not position_zero:
+            return {}
+        return {"position_ids": torch.arange(ids.shape[1], device=ids.device).unsqueeze(0).expand(ids.shape[0], -1)}
+
     if attention_tensor.shape[1] <= tokenizer.model_max_length:
-        features = run_transformer(model, detach, id_tensor, attention_mask=attention_tensor, output_hidden_states=True)
+        features = run_transformer(model, detach, id_tensor, attention_mask=attention_tensor, output_hidden_states=True, **position_kwargs(id_tensor))
         features = cloned_feature(features.hidden_states, detach, bert_layer_mix)
         return features
 
@@ -468,7 +487,7 @@ def build_cloned_features(model, tokenizer, attention_tensor, id_tensor, detach,
     while True:
         attention_slice = remaining_attention[:, :tokenizer.model_max_length]
         id_slice = remaining_ids[:, :tokenizer.model_max_length]
-        features = run_transformer(model, detach, id_slice, attention_mask=attention_slice, output_hidden_states=True)
+        features = run_transformer(model, detach, id_slice, attention_mask=attention_slice, output_hidden_states=True, **position_kwargs(id_slice))
         features = cloned_feature(features.hidden_states, detach, bert_layer_mix)
         if len(slices) > 0:
             features = features[:, prefix_len:, :]
@@ -480,6 +499,84 @@ def build_cloned_features(model, tokenizer, attention_tensor, id_tensor, detach,
     slices = torch.cat(slices, axis=1)
     return slices
 
+
+class WordTokenized:
+    """
+    Padded input ids and attention masks, along with the word id of each piece
+
+    Has the parts of a transformers BatchEncoding which extract_base_embeddings uses
+    """
+    def __init__(self, input_ids, word_ids, pad_id):
+        length = max(len(ids) for ids in input_ids)
+        self.data = {
+            'input_ids': [ids + [pad_id] * (length - len(ids)) for ids in input_ids],
+            'attention_mask': [[1] * len(ids) + [0] * (length - len(ids)) for ids in input_ids],
+        }
+        self.sentence_word_ids = [w + [None] * (length - len(w)) for w in word_ids]
+
+    def __getitem__(self, key):
+        return self.data[key]
+
+    def word_ids(self, batch_index):
+        return self.sentence_word_ids[batch_index]
+
+def tokenize_rinna(tokenizer, data):
+    """
+    Tokenize sentences for the rinna transformers
+
+    The words are lowercased, and the tokenizer's is_split_into_words
+    output is rewritten word by word to leave out the space marker.  A
+    first piece which is only the space marker is dropped, and a first
+    piece which starts with it, such as ▁ある, is resegmented without
+    it by the tokenizer's own model.  Each piece still belongs to
+    exactly one word.  A word left with no pieces gets the unknown
+    token.  Each sentence starts with [CLS], and the tokenizer's own
+    special tokens stay where it put them.
+
+    Requires a fast tokenizer, as the resegmenting uses its model
+    """
+    if not tokenizer.is_fast:
+        raise ValueError("Tokenizing for rinna requires a fast tokenizer")
+    data = [[word.lower() for word in sentence] for sentence in data]
+    tokenized = tokenizer(data, is_split_into_words=True, return_attention_mask=False)
+    segmenter = tokenizer.backend_tokenizer.model
+
+    all_ids = []
+    all_word_ids = []
+    for idx, sentence in enumerate(data):
+        ids = tokenized['input_ids'][idx]
+        word_ids = tokenized.word_ids(batch_index=idx)
+        pieces = tokenizer.convert_ids_to_tokens(ids)
+
+        prefix = []
+        suffix = []
+        word_pieces = [[] for _ in sentence]
+        for piece, piece_id, word_id in zip(pieces, ids, word_ids):
+            if word_id is None:
+                # special tokens before the first word or after the last
+                if all(len(x) == 0 for x in word_pieces):
+                    prefix.append(piece_id)
+                else:
+                    suffix.append(piece_id)
+                continue
+            if len(word_pieces[word_id]) == 0 and piece.startswith(SPACE_MARKER):
+                rest = piece[len(SPACE_MARKER):]
+                word_pieces[word_id].extend(token.id for token in segmenter.tokenize(rest))
+                continue
+            word_pieces[word_id].append(piece_id)
+
+        sentence_ids = [tokenizer.cls_token_id] + prefix
+        sentence_word_ids = [None] * len(sentence_ids)
+        for word_id, piece_ids in enumerate(word_pieces):
+            if len(piece_ids) == 0:
+                piece_ids = [tokenizer.unk_token_id]
+            sentence_ids.extend(piece_ids)
+            sentence_word_ids.extend([word_id] * len(piece_ids))
+        sentence_ids.extend(suffix)
+        sentence_word_ids.extend([None] * len(suffix))
+        all_ids.append(sentence_ids)
+        all_word_ids.append(sentence_word_ids)
+    return WordTokenized(all_ids, all_word_ids, tokenizer.pad_token_id)
 
 def convert_to_position_list(sentence, offsets):
     """
@@ -504,9 +601,14 @@ def convert_to_position_list(sentence, offsets):
     return list_offsets
 
 def extract_base_embeddings(model_name, tokenizer, model, data, device, keep_endpoints, detach, bert_layer_mix):
-    #add add_prefix_space = True for RoBerTa-- error if not
-    # using attention masks makes contextual embeddings much more useful for downstream tasks
-    tokenized = tokenizer(data, padding="longest", is_split_into_words=True, return_offsets_mapping=False, return_attention_mask=True)
+    # rinna's position ids start from 0
+    position_zero = is_rinna_model(model_name)
+    if is_rinna_model(model_name):
+        tokenized = tokenize_rinna(tokenizer, data)
+    else:
+        #add add_prefix_space = True for RoBerTa-- error if not
+        # using attention masks makes contextual embeddings much more useful for downstream tasks
+        tokenized = tokenizer(data, padding="longest", is_split_into_words=True, return_offsets_mapping=False, return_attention_mask=True)
     list_offsets = []
     for idx in range(len(data)):
         converted_offsets = convert_to_position_list(data[idx], tokenized.word_ids(batch_index=idx))
@@ -538,7 +640,7 @@ def extract_base_embeddings(model_name, tokenizer, model, data, device, keep_end
     for i in range(int(math.ceil(len(data)/128))):
         attention_tensor = torch.tensor(tokenized['attention_mask'][128*i:128*i+128], device=device)
         id_tensor = torch.tensor(tokenized['input_ids'][128*i:128*i+128], device=device)
-        features += build_cloned_features(model, tokenizer, attention_tensor, id_tensor, detach, bert_layer_mix, device)
+        features += build_cloned_features(model, tokenizer, attention_tensor, id_tensor, detach, bert_layer_mix, device, position_zero)
 
     processed = []
     #process the output
@@ -557,6 +659,8 @@ def extract_bert_embeddings(model_name, tokenizer, model, data, device, keep_end
 
     data: list of list of string (the text tokens)
     bert_layer_mix: how to average the final layers.  If None, the average of -2, -3, -4 is returned
+
+    The rinna transformers are tokenized as their pretraining text was, see tokenize_rinna
     """
     # TODO: can maybe cache this value for a model and save some time
     # TODO: too bad it isn't thread safe, but then again, who does?
