@@ -318,6 +318,9 @@ def build_argparse():
     # a second set of baseline runs without the lookahead.  The extra
     # inputs widen the attachment layers, which slows down training, so
     # this is off by default.
+    parser.add_argument('--transition_arc_attention', default=False, action='store_true', help="Each attachment candidate's output attends to the arcs already built, with a residual connection")
+    parser.add_argument('--transition_arc_attention_dim', type=int, default=64, help="Size of the keys, values, and queries of the attention over the arcs")
+    parser.add_argument('--transition_arc_attention_heads', type=int, default=4, help="Number of heads in the attention over the arcs")
     parser.add_argument('--transition_lookahead', default=False, action='store_true', help="Use the embedding of the next word in the buffer when scoring transitions, with a learned vector once the buffer is empty")
     parser.add_argument('--transition_subtree_combination', type=lambda x: SubtreeCombination[x.upper()], default=SubtreeCombination.NONE,
                         help="Which subtree combination method to use.  {}".format(", ".join(x.name for x in SubtreeCombination)))

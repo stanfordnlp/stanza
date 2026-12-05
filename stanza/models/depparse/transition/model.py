@@ -11,7 +11,7 @@ from stanza.models.common.utils import build_nonlinearity, unsort
 from stanza.models.common.vocab import VOCAB_PREFIX_SIZE
 from stanza.models.depparse.model import BaseParser, EmbeddingParser
 from stanza.models.depparse.transition import dynamic_oracle
-from stanza.models.depparse.transition.state import describe_state, state_from_text, states_from_data_batch, BatchEmbeddings, TransitionLSTMEmbedding, SubtreeLSTMEmbedding
+from stanza.models.depparse.transition.state import describe_state, state_from_text, states_from_data_batch, BatchEmbeddings, ChosenArcs, TransitionLSTMEmbedding, SubtreeLSTMEmbedding
 from stanza.models.depparse.transition.transitions import Shift, Finalize, ProjectiveLeft, ProjectiveRight, NonprojectiveLeft, NonprojectiveRight
 
 # A few notes on some experiments crossvalidating the hyperparameters for this model
@@ -111,7 +111,8 @@ class BatchStats(namedtuple("BatchStats", ['batch_loss', 'transitions_correct', 
 # the highest scoring transition is almost always legal
 CHOOSE_TOP_K = 4
 
-class TransitionScores(namedtuple("TransitionScores", ['output_hx', 'output_lens', 'left_deprels', 'right_deprels', 'left_offsets', 'right_offsets'])):
+class TransitionScores(namedtuple("TransitionScores", ['output_hx', 'output_lens', 'left_deprels', 'right_deprels', 'left_offsets', 'right_offsets', 'arc_hx'],
+                                  defaults=[None])):
     """
     The scores of the possible transitions for a batch of states
 
@@ -125,6 +126,8 @@ class TransitionScores(namedtuple("TransitionScores", ['output_hx', 'output_lens
     left_offsets: for each state, the row of left_deprels for its attachment to word 1,
       or None if the state has no possible attachments
     right_offsets: for each state, the row of right_deprels for its attachment to current_heads[0]
+    arc_hx: with --transition_arc_attention, the output of merge_output for each
+      left attachment and then each right attachment, before the attention
     """
 
 class AttachmentCandidates(namedtuple("AttachmentCandidates", ['left_states', 'left_words', 'left_cols', 'left_tops',
@@ -218,6 +221,23 @@ MAX_STACK_DEPTH = 4
 #   the top of the stack or a word in its subtree, which the top can't attach to
 STACK_TOP_SUBTREE = MAX_STACK_DEPTH + 1
 NUM_STACK_POSITIONS = STACK_TOP_SUBTREE + 1
+
+def candidate_slots(states):
+    """
+    Returns the position of each attachment candidate among its own state's candidates
+
+    The candidates are in the same order as attachment_candidates:
+    the left attachments of each state, then the right attachments.
+    Within a state, the left attachments come first.
+    """
+    left_slots, right_slots = [], []
+    for state in states:
+        num_heads = len(state.current_heads)
+        if num_heads <= 1:
+            continue
+        left_slots.extend(range(state.word_position))
+        right_slots.extend(range(state.word_position, state.word_position + num_heads - 1))
+    return left_slots + right_slots
 
 def candidate_positions(states):
     """
@@ -333,6 +353,24 @@ class TransitionParser(EmbeddingParser):
         # it_vit                 90.15     90.29
         # ta_ttb                 68.77     68.90
         # zh-hans_gsdsimp        85.27     85.48
+        # the scores of the attachment candidates can attend to the arcs already
+        # built, with a residual connection, after merge_output
+        self.use_arc_attention = self.args.get('transition_arc_attention', False)
+        if self.use_arc_attention:
+            attention_dim = self.args['transition_arc_attention_dim']
+            if attention_dim % self.args['transition_arc_attention_heads'] != 0:
+                raise ValueError("--transition_arc_attention_dim %d must be divisible by --transition_arc_attention_heads %d" %
+                                 (attention_dim, self.args['transition_arc_attention_heads']))
+            # each arc is stored as its keys and values when it is built
+            self.arc_key_value = nn.Linear(self.merge_hidden_dim, attention_dim * 2)
+            self.arc_query = nn.Linear(self.merge_hidden_dim, attention_dim)
+            self.arc_attention_output = nn.Linear(attention_dim, self.merge_hidden_dim)
+            # every state attends to this before its first arc, so the first
+            # attachments have something to attend to, and it can act as a sink
+            self.arc_start = nn.Parameter(torch.zeros(self.merge_hidden_dim))
+            # the attention starts as a small part of each arc's output
+            self.arc_attention_gate = nn.Parameter(torch.tensor(0.1))
+
         self.merge_output_left = nn.Sequential(self.nonlinearity,
                                                self.drop,
                                                nn.Linear(self.merge_hidden_dim, self.merge_hidden_dim),
@@ -475,6 +513,89 @@ class TransitionParser(EmbeddingParser):
         dependents = self.gather_subtree_embeddings(states, state_idxs, word_idxs)
         return torch.cat([nn.functional.linear(dependents[:num_left], self.merge_words_left.weight[:, :hidden_dim]),
                           nn.functional.linear(dependents[num_left:], self.merge_words_right.weight[:, :hidden_dim])], dim=0)
+
+    def attend_to_arcs(self, states, arc_hx, candidate_states, candidate_slots):
+        """
+        Returns the attention of each attachment candidate over the arcs its state has built,
+        scaled by arc_attention_gate, to be added to arc_hx
+
+        arc_hx is the output of merge_output for each candidate, left
+        candidates then right candidates, which become the queries.  The
+        keys and values are arc_start, then the arcs of the state in the
+        order they were built.  The queries and arcs are padded by state,
+        so each step is one batch of attention.
+        """
+        num_states = len(states)
+        attention_dim = self.args['transition_arc_attention_dim']
+        num_heads = self.args['transition_arc_attention_heads']
+        head_dim = attention_dim // num_heads
+
+        buffer = states[0].chosen_arcs.buffer
+        if any(state.chosen_arcs.buffer is not buffer for state in states):
+            raise ValueError("The states attending to their arcs must come from the same batch")
+
+        start = self.arc_key_value(self.arc_start).view(1, 1, -1).expand(num_states, 1, attention_dim * 2)
+        max_arcs = max(state.chosen_arcs.count for state in states)
+        if max_arcs > 0:
+            index = get_long_tensor_deferred([[state.chosen_arcs.row for state in states],
+                                              [state.chosen_arcs.count for state in states]], arc_hx.device)
+            keys_values = torch.cat([start, buffer[index[0], :max_arcs]], dim=1)
+            # attend to arc_start and the arcs each state has built
+            mask = torch.arange(max_arcs + 1, device=arc_hx.device).unsqueeze(0) <= index[1].unsqueeze(1)
+        else:
+            keys_values = start
+            mask = torch.ones(num_states, 1, dtype=torch.bool, device=arc_hx.device)
+        num_keys = keys_values.shape[1]
+        keys = keys_values[:, :, :attention_dim].reshape(num_states, num_keys, num_heads, head_dim).transpose(1, 2)
+        values = keys_values[:, :, attention_dim:].reshape(num_states, num_keys, num_heads, head_dim).transpose(1, 2)
+
+        max_candidates = max(len(state.current_heads) - 1 + state.word_position for state in states)
+        queries = arc_hx.new_zeros(num_states, max_candidates, attention_dim)
+        queries = torch.index_put(queries, (candidate_states, candidate_slots), self.arc_query(arc_hx))
+        queries = queries.reshape(num_states, max_candidates, num_heads, head_dim).transpose(1, 2)
+
+        context = nn.functional.scaled_dot_product_attention(queries, keys, values, attn_mask=mask.view(num_states, 1, 1, num_keys))
+        context = context.transpose(1, 2).reshape(num_states, max_candidates, attention_dim)
+        # scaling the weights rather than the output means the backward pass
+        # doesn't need to keep the full size output for every candidate
+        gate = self.arc_attention_gate
+        return nn.functional.linear(context[candidate_states, candidate_slots],
+                                    self.arc_attention_output.weight * gate, self.arc_attention_output.bias * gate)
+
+    def store_chosen_arcs(self, states, transitions, scores):
+        """
+        Adds the arc of each attachment in transitions to its state's ChosenArcs
+
+        The arc is the output of merge_output for that attachment, before
+        the attention, stored as its keys and values.  All of the states
+        get the updated buffer, whether or not they built an arc.
+        """
+        buffer = states[0].chosen_arcs.buffer
+        rows, slots, arc_rows = [], [], []
+        built = []
+        num_left = scores.left_deprels.shape[0] if scores.left_deprels is not None else 0
+        for state_idx, (state, transition) in enumerate(zip(states, transitions)):
+            # see calculate_iteration_loss for the rows of each attachment
+            if isinstance(transition, ProjectiveLeft):
+                arc_row = scores.left_offsets[state_idx] + state.current_heads[-2] - 1
+            elif isinstance(transition, NonprojectiveLeft):
+                arc_row = scores.left_offsets[state_idx] + transition.word_idx - 1
+            elif isinstance(transition, ProjectiveRight):
+                arc_row = num_left + scores.right_offsets[state_idx] + len(state.current_heads) - 2
+            elif isinstance(transition, NonprojectiveRight):
+                arc_row = num_left + scores.right_offsets[state_idx] + state.current_heads.index(transition.word_idx)
+            else:
+                built.append(0)
+                continue
+            rows.append(state.chosen_arcs.row)
+            slots.append(state.chosen_arcs.count)
+            arc_rows.append(arc_row)
+            built.append(1)
+        if len(rows) > 0:
+            index = get_long_tensor_deferred([rows, slots, arc_rows], buffer.device)
+            buffer = torch.index_put(buffer, (index[0], index[1]), self.arc_key_value(scores.arc_hx[index[2]]))
+        return [state._replace(chosen_arcs=ChosenArcs(buffer, state.chosen_arcs.row, state.chosen_arcs.count + new_arcs))
+                for state, new_arcs in zip(states, built)]
 
     @staticmethod
     def fill_rows(num_states, present_states, embeddings, default):
@@ -663,6 +784,8 @@ class TransitionParser(EmbeddingParser):
             index_rows = [left_states + right_states, left_cols + right_cols, left_tops + right_tops]
             if self.use_distance or self.use_stack_position:
                 index_rows.extend(candidate_positions(states))
+            if self.use_arc_attention:
+                index_rows.append(candidate_slots(states))
             candidate_index = get_long_tensor_deferred(index_rows, device)
             candidate_states, candidate_cols, candidate_tops = candidate_index[:3]
 
@@ -697,17 +820,24 @@ class TransitionParser(EmbeddingParser):
 
             left_arc_hx = torch.cat([attachment_input[:num_left], left_merged], dim=1)
             left_arc_hx = self.merge_output_left(left_arc_hx)
-            left_output = self.output_left_transition(self.drop(self.nonlinearity(left_arc_hx))).squeeze(1)
-            left_deprels = self.output_left_deprel(self.drop(self.nonlinearity(left_arc_hx)))
-
             right_arc_hx = torch.cat([attachment_input[num_left:], right_merged], dim=1)
             right_arc_hx = self.merge_output_right(right_arc_hx)
+
+            if self.use_arc_attention:
+                # the arcs before the attention are what is stored when an arc is built
+                arc_hx = torch.cat([left_arc_hx, right_arc_hx], dim=0)
+                attended = arc_hx + self.attend_to_arcs(states, arc_hx, candidate_states, candidate_index[-1])
+                left_arc_hx, right_arc_hx = attended[:num_left], attended[num_left:]
+
+            left_output = self.output_left_transition(self.drop(self.nonlinearity(left_arc_hx))).squeeze(1)
+            left_deprels = self.output_left_deprel(self.drop(self.nonlinearity(left_arc_hx)))
             right_output = self.output_right_transition(self.drop(self.nonlinearity(right_arc_hx))).squeeze(1)
             right_deprels = self.output_right_deprel(self.drop(self.nonlinearity(right_arc_hx)))
 
             output = output.index_put((candidate_states, candidate_cols), torch.cat([left_output, right_output]))
 
-        scores = TransitionScores(output, output_lens, left_deprels, right_deprels, candidates.left_offsets, candidates.right_offsets)
+        scores = TransitionScores(output, output_lens, left_deprels, right_deprels, candidates.left_offsets, candidates.right_offsets,
+                                  arc_hx if self.use_arc_attention and len(left_words) > 0 else None)
         return scores, transition_h0, transition_c0, partial_tree_h0, partial_tree_c0
 
     def update_subtree_embeddings(self, states, transitions):
@@ -990,7 +1120,7 @@ class TransitionParser(EmbeddingParser):
                 new_states.append(state)
 
             states = new_states
-            states = self.update_states(states, transitions, transition_h0, transition_c0, partial_tree_h0, partial_tree_c0)
+            states = self.update_states(states, transitions, scores, transition_h0, transition_c0, partial_tree_h0, partial_tree_c0)
             states = [state for state in states if not isinstance(state.transitions[-1], Finalize)]
 
         return total_loss, BatchStats(batch_loss=total_loss.item(),
@@ -1074,7 +1204,9 @@ class TransitionParser(EmbeddingParser):
             transitions.append(action)
         return transitions
 
-    def update_states(self, states, transitions, transition_h0, transition_c0, partial_tree_h0, partial_tree_c0):
+    def update_states(self, states, transitions, scores, transition_h0, transition_c0, partial_tree_h0, partial_tree_c0):
+        if self.use_arc_attention:
+            states = self.store_chosen_arcs(states, transitions, scores)
         states = self.update_subtree_embeddings(states, transitions)
         states = [transition.apply(state) for state, transition in zip(states, transitions)]
         for state_idx, state in enumerate(states):
@@ -1113,7 +1245,7 @@ class TransitionParser(EmbeddingParser):
             scores, transition_h0, transition_c0, partial_tree_h0, partial_tree_c0 = self.forward(states)
             transitions = self.choose_transitions(self.relations, states, scores)
 
-            states = self.update_states(states, transitions, transition_h0, transition_c0, partial_tree_h0, partial_tree_c0)
+            states = self.update_states(states, transitions, scores, transition_h0, transition_c0, partial_tree_h0, partial_tree_c0)
 
             new_states = []
             new_state_idx = []
@@ -1155,6 +1287,10 @@ class TransitionParser(EmbeddingParser):
             dependents = torch.cat([nn.functional.linear(words, self.merge_words_left.weight[:, :hidden_dim]),
                                     nn.functional.linear(words, self.merge_words_right.weight[:, :hidden_dim])], dim=0)
         batch_embeddings = BatchEmbeddings(words, dependents)
+        chosen_arcs = None
+        if self.use_arc_attention:
+            # each sentence builds at most one arc per word
+            chosen_arcs = lstm_outputs.new_zeros(len(states), max_len, self.args['transition_arc_attention_dim'] * 2)
         for state_idx, (state, lstm_output, sentlen) in enumerate(zip(states, lstm_outputs, sentlens)):
             # the sentences are all prepended with root
             # which is fine, since we need an embedding for word 0
@@ -1162,6 +1298,8 @@ class TransitionParser(EmbeddingParser):
                                    subtree_embeddings={},
                                    batch_embeddings=batch_embeddings,
                                    sentence_offset=state_idx * max_len)
+            if chosen_arcs is not None:
+                state = state._replace(chosen_arcs=ChosenArcs(chosen_arcs, state_idx, 0))
             updated_states.append(state)
         return updated_states
 
@@ -1204,7 +1342,8 @@ class EnsembleTransitionParser(BaseParser):
         Sums the scores of each of the models
 
         The states for each model are the same transitions with that model's embeddings,
-        so the layout of the scores is the same for each model
+        so the layout of the scores is the same for each model.  The scores of each
+        model are also returned, as each model updates its own states with them
         """
         model_forwards = [model.forward(states) for model, states in zip(self.models, model_states)]
         model_scores = [x[0] for x in model_forwards]
@@ -1221,7 +1360,7 @@ class EnsembleTransitionParser(BaseParser):
         model_transition_c0 = [x[2] for x in model_forwards]
         model_partial_tree_h0 = [x[3] for x in model_forwards]
         model_partial_tree_c0 = [x[4] for x in model_forwards]
-        return scores, model_transition_h0, model_transition_c0, model_partial_tree_h0, model_partial_tree_c0
+        return scores, model_scores, model_transition_h0, model_transition_c0, model_partial_tree_h0, model_partial_tree_c0
 
     def predict(self, word, word_mask, wordchars, wordchars_mask, upos, xpos, ufeats, pretrained, lemma, head, deprel, word_orig_idx, sentlens, wordlens, text, resolve_head_constraints=False):
         # see TransitionParser.predict -- not yet implemented for the
@@ -1245,19 +1384,13 @@ class EnsembleTransitionParser(BaseParser):
 
             # the scores are already collapsed into one summed value
             # the transition and partial_tree vectors are a list of M items long (M=#models)
-            scores, model_transition_h0, model_transition_c0, model_partial_tree_h0, model_partial_tree_c0 = self.forward(model_states)
+            scores, model_scores, model_transition_h0, model_transition_c0, model_partial_tree_h0, model_partial_tree_c0 = self.forward(model_states)
 
             transitions = TransitionParser.choose_transitions(self.models[0].relations, model_states[0], scores)
 
-            new_model_states = []
-            for model, states, transition_h0, transition_c0, partial_tree_h0, partial_tree_c0 in zip(self.models, model_states, model_transition_h0, model_transition_c0, model_partial_tree_h0, model_partial_tree_c0):
-                states = model.update_subtree_embeddings(states, transitions)
-                states = [transition.apply(state) for state, transition in zip(states, transitions)]
-                for state_idx, state in enumerate(states):
-                    state.transition_lstm_embeddings.append(TransitionLSTMEmbedding(transition_h0, transition_c0, state_idx))
-                model.update_partial_tree_lstm(states, range(len(states)), partial_tree_h0, partial_tree_c0)
-                new_model_states.append(states)
-            model_states = new_model_states
+            model_states = [model.update_states(states, transitions, model_score, transition_h0, transition_c0, partial_tree_h0, partial_tree_c0)
+                            for model, states, model_score, transition_h0, transition_c0, partial_tree_h0, partial_tree_c0
+                            in zip(self.models, model_states, model_scores, model_transition_h0, model_transition_c0, model_partial_tree_h0, model_partial_tree_c0)]
 
             # currently we only keep the results from one state - we
             # don't pay attention to the outputs further downstream,

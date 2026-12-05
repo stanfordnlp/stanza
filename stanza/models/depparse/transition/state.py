@@ -33,11 +33,19 @@ BatchEmbeddings = namedtuple('BatchEmbeddings', 'words dependents')
 # batch_embeddings is the BatchEmbeddings for this state's batch,
 #   and sentence_offset is the row of this sentence's word 0 in those tensors
 # text is the words of the sentence, if known, for error messages
+# chosen_arcs is a ChosenArcs with the arcs built so far, for --transition_arc_attention
 State = namedtuple('State', ['transitions', 'parsed_graph', 'word_position', 'num_words', 'current_heads',
                              'gold_graph', 'gold_sequence', 'word_embeddings', 'subtree_embeddings',
                              'transition_lstm_embeddings', 'subtree_lstm_embeddings',
-                             'batch_embeddings', 'sentence_offset', 'text'],
-                   defaults=[None, None, None])
+                             'batch_embeddings', 'sentence_offset', 'text', 'chosen_arcs'],
+                   defaults=[None, None, None, None])
+
+# The arcs built so far, for --transition_arc_attention
+#   buffer: batch x max_len x keys and values, shared by the states of a batch.
+#     The arcs of each sentence are in the order they were built
+#   row: the row of this state's sentence in buffer
+#   count: the number of arcs this state has built
+ChosenArcs = namedtuple('ChosenArcs', 'buffer row count')
 
 def is_nonproj(gold_graph, node, pred):
     for middle in range(node+1, pred):
