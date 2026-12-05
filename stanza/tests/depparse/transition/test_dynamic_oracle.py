@@ -82,9 +82,9 @@ def test_circular_repair():
     chosen_transition = NonprojectiveLeft("dep", 1)
     assert chosen_transition.is_legal(state)
 
-    assert dynamic_oracle.fix_left_instead_of_shift_right_head(state.gold_sequence, 2, gold_transition, chosen_transition) is None
+    assert dynamic_oracle.fix_left_instead_of_shift_right_head(state.gold_sequence, 2, gold_transition, chosen_transition) == (dynamic_oracle.RepairType.CIRCULAR_REPAIR, None)
     repair_type, new_sequence = dynamic_oracle.repair(state, gold_transition, chosen_transition)
-    assert repair_type is dynamic_oracle.RepairType.UNKNOWN
+    assert repair_type is dynamic_oracle.RepairType.CIRCULAR_REPAIR
     assert new_sequence is None
 
 def test_circular_wrong_head():
@@ -103,7 +103,7 @@ def test_circular_wrong_head():
     chosen_transition = NonprojectiveLeft("dep", 1)
     assert chosen_transition.is_legal(state)
 
-    assert dynamic_oracle.fix_left_wrong_relation_wrong_head(state.gold_sequence, 3, gold_transition, chosen_transition) is None
+    assert dynamic_oracle.fix_left_wrong_relation_wrong_head(state.gold_sequence, 3, gold_transition, chosen_transition) == (dynamic_oracle.RepairType.CIRCULAR_REPAIR, None)
     circular = state.gold_sequence[:3] + [chosen_transition] + state.gold_sequence[4:]
     with pytest.raises(AssertionError, match=r"circular graph applying NPL\(dep, 3\): 3 -> 1 -> 4 -> 5 -> 3"):
         for transition in circular[3:]:
@@ -112,7 +112,8 @@ def test_circular_wrong_head():
     # so the mistake is not repaired, and training uses the gold transition
     state = apply_gold(build_state([4, 0, 2, 5, 3]), 3)
     repair_type, new_sequence = dynamic_oracle.repair(state, gold_transition, chosen_transition)
-    assert repair_type is dynamic_oracle.RepairType.UNKNOWN
+    assert repair_type is dynamic_oracle.RepairType.CIRCULAR_REPAIR
+    assert new_sequence is None
 
 def test_circular_error_message():
     """
@@ -170,6 +171,8 @@ def test_random_mistakes():
                 transition = gold_transition
             assert transition.is_legal(state), describe_state(state)
             state = transition.apply(state)
-    # the random mistakes should exercise the repairs which can be circular
+    # the random mistakes should exercise the repairs which can be circular,
+    # including some which are
     assert repairs[dynamic_oracle.RepairType.LEFT_WRONG_RELATION_WRONG_HEAD] > 0
     assert repairs[dynamic_oracle.RepairType.LEFT_INSTEAD_OF_SHIFT_RIGHT_HEAD] > 0
+    assert repairs[dynamic_oracle.RepairType.CIRCULAR_REPAIR] > 0

@@ -128,7 +128,7 @@ def fix_left_wrong_relation_wrong_head(gold_sequence, transition_idx, gold_trans
     new top's own subtree, that edge would make a cycle.  Some gold
     edge of that cycle can't be built, and choosing which one to drop
     and where to attach its word instead is ambiguous, so those
-    sequences are not repaired.
+    sequences are not repaired, and this returns CIRCULAR_REPAIR.
 
     The smallest trees where this happens have five words.  For example,
     with the gold heads 4 0 2 5 3, so 2 is the root, 3 attaches to 2,
@@ -163,7 +163,7 @@ def fix_left_wrong_relation_wrong_head(gold_sequence, transition_idx, gold_trans
     new_sequence = gold_sequence[:transition_idx] + [chosen_transition] + gold_sequence[transition_idx+1:]
     # the moved subtree can make a later NonprojectiveLeft circular
     if not sequence_is_legal(new_sequence):
-        return None
+        return RepairType.CIRCULAR_REPAIR, None
     return new_sequence
 
 def find_subtree_end(gold_sequence, current_index):
@@ -196,7 +196,7 @@ def fix_left_instead_of_shift_right_head(gold_sequence, transition_idx, gold_tra
     As with fix_left_wrong_relation_wrong_head, this moves the top of
     the stack's subtree, which can make a later NonprojectiveLeft
     circular.  Those sequences are not repaired, as which gold edge to
-    drop instead is ambiguous.
+    drop instead is ambiguous, and this returns CIRCULAR_REPAIR.
     """
     if not isinstance(gold_transition, Shift):
         return None
@@ -225,7 +225,7 @@ def fix_left_instead_of_shift_right_head(gold_sequence, transition_idx, gold_tra
 
     # the moved subtree can make a later NonprojectiveLeft circular
     if not sequence_is_legal(new_sequence):
-        return None
+        return RepairType.CIRCULAR_REPAIR, None
     return new_sequence
 
 def fix_right_instead_of_shift_right_head(gold_sequence, transition_idx, gold_transition, chosen_transition):
@@ -320,6 +320,10 @@ class RepairType(Enum):
 
     UNKNOWN                                      = (None, )
 
+    # a repair would have rearranged the sequence, but the rearranged
+    # sequence would make a circular graph, so it was not repaired
+    CIRCULAR_REPAIR                              = (None, )
+
 def repair(state, gold_transition, oracle_transition):
     gold_sequence = state.gold_sequence
     transition_idx = len(state.transitions)
@@ -334,6 +338,11 @@ def repair(state, gold_transition, oracle_transition):
         repair = repair_type.fn(gold_sequence, transition_idx, gold_transition, oracle_transition)
         if repair is None:
             continue
+
+        # a repair function can return its own repair type, such as
+        # CIRCULAR_REPAIR when it recognizes the error but doesn't repair it
+        if isinstance(repair, tuple):
+            return repair
 
         return repair_type, repair
 
