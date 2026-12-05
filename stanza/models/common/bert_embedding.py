@@ -278,7 +278,10 @@ def extract_phobert_embeddings(model_name, tokenizer, model, data, device, keep_
     assert len(features)==len(processed)
 
     #process the output
-    #only take the vector of the last word piece of a word/ you can do other methods such as first word piece or averaging.
+    # this takes the vector of the first piece of each word: a piece
+    # ending in @@ continues into the next piece, so a word starts at
+    # the first piece and at each piece after one which does not end in @@
+    # (the other extraction methods take the last piece of each word)
     # idx2+1 compensates for the start token at the start of a sentence
     offsets = [[idx2+1 for idx2, _ in enumerate(list_tokenized[idx]) if (idx2 > 0 and not list_tokenized[idx][idx2-1].endswith("@@")) or (idx2==0)]
                 for idx, sent in enumerate(processed)]
