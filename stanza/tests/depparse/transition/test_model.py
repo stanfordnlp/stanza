@@ -1,7 +1,9 @@
 import pytest
 import torch
 
-from stanza.models.depparse.transition.model import attachment_candidates, candidate_positions, distance_bucket, TransitionParser
+from stanza.models.depparse.transition.model import attachment_candidates, candidate_positions, candidate_slots, distance_bucket, TransitionParser
+from stanza.models.depparse.transition.state import ChosenArcs
+from stanza.models.depparse.transition.transitions import ProjectiveLeft, ProjectiveRight, NonprojectiveLeft, NonprojectiveRight, Shift
 from stanza.models.depparse.transition.model import MAX_STACK_DEPTH, STACK_ATTACHED_WORD, STACK_TOP_SUBTREE
 from stanza.models.depparse.transition.state import state_from_text
 from stanza.models.depparse.transition.transitions import ProjectiveLeft, NonprojectiveLeft, ProjectiveRight, NonprojectiveRight
@@ -112,6 +114,10 @@ def transition_model(tmp_path_factory):
 @pytest.fixture(scope="module")
 def position_model(tmp_path_factory):
     return build_transition_model(tmp_path_factory.mktemp("position_model"), ["--transition_distance", "--transition_stack_position"])
+
+@pytest.fixture(scope="module")
+def arc_model(tmp_path_factory):
+    return build_transition_model(tmp_path_factory.mktemp("arc_model"), ["--transition_arc_attention", "--transition_arc_attention_dim", "16", "--transition_arc_attention_heads", "2"])
 
 @pytest.fixture(scope="module")
 def lookahead_model(tmp_path_factory):
@@ -268,3 +274,87 @@ def candidates_word(candidates, col):
     cols = candidates.left_cols + candidates.right_cols
     words = candidates.left_words + candidates.right_words
     return words[cols.index(col)]
+
+def test_candidate_slots():
+    """
+    Each candidate's position among its own state's candidates, left attachments first
+    """
+    states = [build_state(heads, word_position) for heads, word_position in STATES]
+    slots = candidate_slots(states)
+    candidates = attachment_candidates(states)
+    assert len(slots) == len(candidates.left_words) + len(candidates.right_words)
+    # left: words 1..6 of the first state, then words 1..7 of the third
+    # right: heads 1 and 3 of the first state, then head 2 of the third
+    assert slots == list(range(6)) + list(range(7)) + [6, 7] + [7]
+
+@pytest.mark.parametrize("transition, col", [(ProjectiveLeft("dep"), 4),            # attach 6 to 3
+                                             (NonprojectiveLeft("dep", 1), 2),      # attach 6 to 1
+                                             (ProjectiveRight("dep"), 9),           # attach 3 to 6
+                                             (NonprojectiveRight("dep", 1), 8)])    # attach 1 to 6
+def test_store_chosen_arcs(arc_model, transition, col):
+    """
+    Applying an attachment stores the keys and values of that candidate's arc
+    """
+    torch.manual_seed(1234)
+    model = arc_model
+    heads, word_position = STATES[0]
+    state, _ = state_with_embeddings(model, heads, word_position)
+    candidates = attachment_candidates([state])
+    scores = model.forward([state])[0]
+    # the row of scores.arc_hx for the column of this transition
+    row = (candidates.left_cols + candidates.right_cols).index(col)
+
+    stored = model.store_chosen_arcs([state], [transition], scores)[0]
+    assert stored.chosen_arcs.count == 1
+    assert stored.chosen_arcs.row == 0
+    expected = model.arc_key_value(scores.arc_hx[row])
+    assert torch.allclose(stored.chosen_arcs.buffer[0, 0], expected)
+    assert stored.chosen_arcs.buffer[0, 1:].abs().sum() == 0
+
+    # a Shift doesn't build an arc, but still gets the updated buffer
+    shifted = model.store_chosen_arcs([stored], [Shift()], scores)[0]
+    assert shifted.chosen_arcs.count == 1
+    assert shifted.chosen_arcs.buffer is stored.chosen_arcs.buffer
+
+def test_attend_to_chosen_arcs(arc_model):
+    """
+    Each candidate attends to exactly the arcs its own state has built
+    """
+    torch.manual_seed(1234)
+    model = arc_model
+    num_words = 8
+    word_embeddings = torch.randn(2, num_words + 1, model.args['hidden_dim'] * 2)
+    text = [["w%d" % idx for idx in range(num_words)]] * 2
+    states = model.build_initial_states(None, None, text, word_embeddings, [num_words + 1] * 2)
+    buffer = torch.randn(2, num_words + 1, model.args['transition_arc_attention_dim'] * 2, requires_grad=True)
+    states = [states[0]._replace(current_heads=[1, 3], word_position=4, chosen_arcs=ChosenArcs(buffer, 0, 2)),
+              states[1]._replace(current_heads=[5, 7], word_position=7, chosen_arcs=ChosenArcs(buffer, 1, 3))]
+    candidates = attachment_candidates(states)
+    scores = model.forward(states)[0]
+
+    counts = [2, 3]
+    for state_idx, col in zip(candidates.left_states + candidates.right_states, candidates.left_cols + candidates.right_cols):
+        score = scores.output_hx[state_idx, col]
+        grad = torch.autograd.grad(score, buffer, retain_graph=True)[0]
+        used = grad.norm(dim=2)
+        # only this state's arcs, and only the ones it has built
+        assert torch.all(used[state_idx, :counts[state_idx]] > 0)
+        assert torch.all(used[state_idx, counts[state_idx]:] == 0)
+        assert torch.all(used[1 - state_idx] == 0)
+
+def test_attend_to_arc_start(arc_model):
+    """
+    Before any arcs are built, the candidates attend to arc_start
+    """
+    torch.manual_seed(1234)
+    model = arc_model
+    state, word_embeddings = state_with_embeddings(model, [1, 2], 2)
+    assert state.chosen_arcs.count == 0
+    candidates = attachment_candidates([state])
+    scores = model.forward([state])[0]
+    for col in candidates.left_cols + candidates.right_cols:
+        score = scores.output_hx[0, col]
+        assert torch.isfinite(score)
+        start_grad, gate_grad = torch.autograd.grad(score, [model.arc_start, model.arc_attention_gate], retain_graph=True)
+        assert start_grad.norm() > 0
+        assert gate_grad.abs() > 0
