@@ -296,13 +296,59 @@ def process_sentence(sentence, mwt_dict=None):
 
 
 # https://stackoverflow.com/questions/201323/how-to-validate-an-email-address-using-a-regular-expression
-EMAIL_RAW_RE = r"""(?:[a-z0-9!#$%&'*+/=?^_`{|}~-]+(?:\.[a-z0-9!#$%&'*+/=?^_`{|}~-]+)*|"(?:[\x01-\x08\x0b\x0c\x0e-\x1f\x21\x23-\x5b\x5d-\x7f]|\\[\x01-\x09\x0b\x0c\x0e-\x7f])*")@(?:(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]*[a-z0-9])?|\[(?:(?:(?:2(?:5[0-5]|[0-4][0-9])|1[0-9][0-9]|[1-9]?[0-9]))\.){3}(?:(?:2(?:5[0-5]|[0-4][0-9])|1[0-9][0-9]|[1-9]?[0-9])|[a-z0-9-]*[a-z0-9]:(?:[\x01-\x08\x0b\x0c\x0e-\x1f\x21-\x5a\x53-\x7f]|\\[\x01-\x09\x0b\x0c\x0e-\x7f])+)\])"""
+# split into pieces so that the unquoted local part can be given a start guard below
+EMAIL_UNQUOTED_RE = r"""[a-z0-9!#$%&'*+/=?^_`{|}~-]+(?:\.[a-z0-9!#$%&'*+/=?^_`{|}~-]+)*"""
+EMAIL_QUOTED_RE = r'''"(?:[\x01-\x08\x0b\x0c\x0e-\x1f\x21\x23-\x5b\x5d-\x7f]|\\[\x01-\x09\x0b\x0c\x0e-\x7f])*"'''
+EMAIL_DOMAIN_RE = r"""(?:(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]*[a-z0-9])?|\[(?:(?:(?:2(?:5[0-5]|[0-4][0-9])|1[0-9][0-9]|[1-9]?[0-9]))\.){3}(?:(?:2(?:5[0-5]|[0-4][0-9])|1[0-9][0-9]|[1-9]?[0-9])|[a-z0-9-]*[a-z0-9]:(?:[\x01-\x08\x0b\x0c\x0e-\x1f\x21-\x5a\x53-\x7f]|\\[\x01-\x09\x0b\x0c\x0e-\x7f])+)\])"""
+
+EMAIL_RAW_RE = f"(?:{EMAIL_UNQUOTED_RE}|{EMAIL_QUOTED_RE})@{EMAIL_DOMAIN_RE}"
 
 # https://stackoverflow.com/questions/3809401/what-is-a-good-regular-expression-to-match-a-url
 # modification: disallow " as opposed to all ^\s
-URL_RAW_RE = r"""(?:https?:\/\/(?:www\.|(?!www))[a-zA-Z0-9][a-zA-Z0-9-]+[a-zA-Z0-9]\.[^\s"]{2,}|www\.[a-zA-Z0-9][a-zA-Z0-9-]+[a-zA-Z0-9]\.[^\s"]{2,}|https?:\/\/(?:www\.|(?!www))[a-zA-Z0-9]+\.[^\s"]{2,}|www\.[a-zA-Z0-9]+\.[^\s"]{2,})|[a-zA-Z0-9]+\.(?:gov|org|edu|net|com|co)(?:\.[^\s"]{2,})"""
+URL_PREFIXED_RE = r"""(?:https?:\/\/(?:www\.|(?!www))[a-zA-Z0-9][a-zA-Z0-9-]+[a-zA-Z0-9]\.[^\s"]{2,}|www\.[a-zA-Z0-9][a-zA-Z0-9-]+[a-zA-Z0-9]\.[^\s"]{2,}|https?:\/\/(?:www\.|(?!www))[a-zA-Z0-9]+\.[^\s"]{2,}|www\.[a-zA-Z0-9]+\.[^\s"]{2,})"""
+URL_DOMAIN_RE = r"""[a-zA-Z0-9]+\.(?:gov|org|edu|net|com|co)(?:\.[^\s"]{2,})"""
+URL_RAW_RE = f"{URL_PREFIXED_RE}|{URL_DOMAIN_RE}"
 
 MASK_RE = re.compile(f"(?:{EMAIL_RAW_RE}|{URL_RAW_RE})")
+
+# The same expression, except the unquoted email local part and the bare
+# domain URL can only start at the beginning of a run of their characters.
+# Searching with MASK_RE itself is quadratic on long runs such as
+# aaaaaaaa... or a.a.a.a..., since the leading [...]+ is retried from every
+# position in the run and each attempt scans to the end of the run.
+EMAIL_START_GUARD = r"""(?<![a-z0-9!#$%&'*+/=?^_`{|}~-])(?<![a-z0-9!#$%&'*+/=?^_`{|}~-]\.)"""
+URL_START_GUARD = r"""(?<![a-zA-Z0-9])"""
+GUARDED_EMAIL_RE = f"(?:{EMAIL_START_GUARD}{EMAIL_UNQUOTED_RE}|{EMAIL_QUOTED_RE})@{EMAIL_DOMAIN_RE}"
+GUARDED_URL_RE = f"{URL_PREFIXED_RE}|{URL_START_GUARD}{URL_DOMAIN_RE}"
+MASK_SEARCH_RE = re.compile(f"(?:{GUARDED_EMAIL_RE}|{GUARDED_URL_RE})")
+
+def find_masks(text):
+    """
+    Yield the spans of MASK_RE.finditer(text), without its quadratic worst case
+
+    MASK_SEARCH_RE finds the same matches as MASK_RE: a match which starts
+    in the middle of a run also matches from the start of the run.  The
+    exception is when the start of the run was part of the previous match,
+    so at the end of each match, MASK_RE is tried at exactly that position
+    (or the next one, if the next character is a . which could separate
+    two parts of an email local part) before searching ahead.
+
+    Running MASK_RE here doesn't bring back the quadratic case: it is
+    tried once per match, and each try only scans the run following that
+    match, which the next match always ends beyond.  An alternative which
+    could end in the middle of such a run would break that.
+    """
+    pos = 0
+    while pos < len(text):
+        match = MASK_RE.match(text, pos)
+        if match is None and text[pos] == '.':
+            match = MASK_RE.match(text, pos + 1)
+        if match is None:
+            match = MASK_SEARCH_RE.search(text, pos)
+            if match is None:
+                return
+        yield match.span()
+        pos = match.end()
 
 def find_spans(raw):
     """
@@ -335,8 +381,7 @@ def update_pred_regex(raw, pred):
 
     for span_begin, span_end in spans:
         text = "".join(raw[span_begin:span_end])
-        for match in MASK_RE.finditer(text):
-            match_begin, match_end = match.span()
+        for match_begin, match_end in find_masks(text):
             # first, update all characters touched by the regex to not split
             # with the exception of the last character...
             for char in range(match_begin+span_begin, match_end+span_begin-1):
