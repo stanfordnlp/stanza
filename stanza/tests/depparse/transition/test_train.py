@@ -58,6 +58,16 @@ class TestParser:
         assert trainer.model.use_arc_attention
         assert trainer.model.arc_start.shape == (trainer.model.merge_hidden_dim,)
 
+    def test_train_arc_attention_layers(self, tmp_path, wordvec_pretrain_file):
+        """
+        Test training with two layers of attention over the arcs, storing the last layer's output
+        """
+        trainer = run_training(tmp_path, wordvec_pretrain_file, TRAIN_DATA, DEV_DATA, model_type="transition",
+                               extra_args=['--transition_arc_attention', '--transition_arc_attention_dim', '16', '--transition_arc_attention_heads', '2',
+                                           '--transition_arc_attention_layers', '2', '--transition_arc_attention_store', 'output'])
+        assert len(trainer.model.arc_attention_layers) == 2
+        assert trainer.model.arc_attention_store == 'output'
+
     def test_train_lookahead(self, tmp_path, wordvec_pretrain_file):
         """
         Test training with the next word in the buffer as a feature, then reloading the model

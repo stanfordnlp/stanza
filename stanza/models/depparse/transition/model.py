@@ -126,8 +126,9 @@ class TransitionScores(namedtuple("TransitionScores", ['output_hx', 'output_lens
     left_offsets: for each state, the row of left_deprels for its attachment to word 1,
       or None if the state has no possible attachments
     right_offsets: for each state, the row of right_deprels for its attachment to current_heads[0]
-    arc_hx: with --transition_arc_attention, the output of merge_output for each
-      left attachment and then each right attachment, before the attention
+    arc_hx: with --transition_arc_attention, for each attention layer, the arcs
+      whose keys and values are stored for that layer when an attachment is
+      built: one row for each left attachment and then each right attachment
     """
 
 class AttachmentCandidates(namedtuple("AttachmentCandidates", ['left_states', 'left_words', 'left_cols', 'left_tops',
@@ -272,6 +273,21 @@ def candidate_positions(states):
         right_positions.extend(min(depth, MAX_STACK_DEPTH) for depth in range(len(heads) - 1, 0, -1))
     return left_distances + right_distances, left_positions + right_positions
 
+class ArcAttentionLayer(nn.Module):
+    """
+    One layer of attention from the attachment candidates to the arcs already built
+
+    Each arc is stored as this layer's keys and values when it is built.
+    The output is scaled by gate, which starts small, so the attention
+    starts as a small part of each candidate's output
+    """
+    def __init__(self, arc_dim, attention_dim):
+        super().__init__()
+        self.key_value = nn.Linear(arc_dim, attention_dim * 2)
+        self.query = nn.Linear(arc_dim, attention_dim)
+        self.output = nn.Linear(attention_dim, arc_dim)
+        self.gate = nn.Parameter(torch.tensor(0.1))
+
 class TransitionParser(EmbeddingParser):
     def __init__(self, args, vocab, emb_matrix=None, foundation_cache=None, bert_model=None, bert_tokenizer=None, force_bert_saved=False, peft_name=None):
         super().__init__(args, vocab, emb_matrix=emb_matrix, foundation_cache=foundation_cache, bert_model=bert_model, bert_tokenizer=bert_tokenizer, force_bert_saved=force_bert_saved, peft_name=peft_name)
@@ -361,15 +377,18 @@ class TransitionParser(EmbeddingParser):
             if attention_dim % self.args['transition_arc_attention_heads'] != 0:
                 raise ValueError("--transition_arc_attention_dim %d must be divisible by --transition_arc_attention_heads %d" %
                                  (attention_dim, self.args['transition_arc_attention_heads']))
-            # each arc is stored as its keys and values when it is built
-            self.arc_key_value = nn.Linear(self.merge_hidden_dim, attention_dim * 2)
-            self.arc_query = nn.Linear(self.merge_hidden_dim, attention_dim)
-            self.arc_attention_output = nn.Linear(attention_dim, self.merge_hidden_dim)
+            # each layer's queries are the previous layer's output
+            self.arc_attention_layers = nn.ModuleList([ArcAttentionLayer(self.merge_hidden_dim, attention_dim)
+                                                       for _ in range(self.args.get('transition_arc_attention_layers', 1))])
+            # input: each layer's keys and values for an arc come from the
+            #   arc's input to that layer, as in a transformer decoder
+            # output: every layer's keys and values for an arc come from the
+            #   arc's output from the last layer, so a stored arc includes
+            #   what it took from the arcs built before it
+            self.arc_attention_store = self.args.get('transition_arc_attention_store', 'input')
             # every state attends to this before its first arc, so the first
             # attachments have something to attend to, and it can act as a sink
             self.arc_start = nn.Parameter(torch.zeros(self.merge_hidden_dim))
-            # the attention starts as a small part of each arc's output
-            self.arc_attention_gate = nn.Parameter(torch.tensor(0.1))
 
         self.merge_output_left = nn.Sequential(self.nonlinearity,
                                                self.drop,
@@ -514,61 +533,68 @@ class TransitionParser(EmbeddingParser):
         return torch.cat([nn.functional.linear(dependents[:num_left], self.merge_words_left.weight[:, :hidden_dim]),
                           nn.functional.linear(dependents[num_left:], self.merge_words_right.weight[:, :hidden_dim])], dim=0)
 
-    def attend_to_arcs(self, states, arc_hx, candidate_states, candidate_slots):
+    def gather_chosen_arcs(self, states, device):
         """
-        Returns the attention of each attachment candidate over the arcs its state has built,
-        scaled by arc_attention_gate, to be added to arc_hx
+        Returns the stored keys and values of the arcs each state has built, and the attention mask
 
-        arc_hx is the output of merge_output for each candidate, left
+        The keys and values are num_states x max_arcs x layers x 2 * attention_dim,
+        or None if no state has built an arc.  The mask is num_states x (max_arcs + 1),
+        True for arc_start and each arc the state has built
+        """
+        buffer = states[0].chosen_arcs.buffer
+        if any(state.chosen_arcs.buffer is not buffer for state in states):
+            raise ValueError("The states attending to their arcs must come from the same batch")
+        max_arcs = max(state.chosen_arcs.count for state in states)
+        if max_arcs == 0:
+            return None, torch.ones(len(states), 1, dtype=torch.bool, device=device)
+        index = get_long_tensor_deferred([[state.chosen_arcs.row for state in states],
+                                          [state.chosen_arcs.count for state in states]], device)
+        mask = torch.arange(max_arcs + 1, device=device).unsqueeze(0) <= index[1].unsqueeze(1)
+        return buffer[index[0], :max_arcs], mask
+
+    def attend_to_arcs(self, layer_idx, chosen_arcs, mask, arc_hx, candidate_states, candidate_slots, max_candidates):
+        """
+        Returns one layer of attention of each attachment candidate over the arcs its state has built,
+        scaled by the layer's gate, to be added to arc_hx
+
+        arc_hx is the input to this layer for each candidate, left
         candidates then right candidates, which become the queries.  The
         keys and values are arc_start, then the arcs of the state in the
-        order they were built.  The queries and arcs are padded by state,
-        so each step is one batch of attention.
+        order they were built, as returned by gather_chosen_arcs.  The
+        queries and arcs are padded by state, so each step is one batch of
+        attention.
         """
-        num_states = len(states)
+        layer = self.arc_attention_layers[layer_idx]
+        num_states = mask.shape[0]
         attention_dim = self.args['transition_arc_attention_dim']
         num_heads = self.args['transition_arc_attention_heads']
         head_dim = attention_dim // num_heads
 
-        buffer = states[0].chosen_arcs.buffer
-        if any(state.chosen_arcs.buffer is not buffer for state in states):
-            raise ValueError("The states attending to their arcs must come from the same batch")
-
-        start = self.arc_key_value(self.arc_start).view(1, 1, -1).expand(num_states, 1, attention_dim * 2)
-        max_arcs = max(state.chosen_arcs.count for state in states)
-        if max_arcs > 0:
-            index = get_long_tensor_deferred([[state.chosen_arcs.row for state in states],
-                                              [state.chosen_arcs.count for state in states]], arc_hx.device)
-            keys_values = torch.cat([start, buffer[index[0], :max_arcs]], dim=1)
-            # attend to arc_start and the arcs each state has built
-            mask = torch.arange(max_arcs + 1, device=arc_hx.device).unsqueeze(0) <= index[1].unsqueeze(1)
-        else:
-            keys_values = start
-            mask = torch.ones(num_states, 1, dtype=torch.bool, device=arc_hx.device)
+        keys_values = layer.key_value(self.arc_start).view(1, 1, -1).expand(num_states, 1, attention_dim * 2)
+        if chosen_arcs is not None:
+            keys_values = torch.cat([keys_values, chosen_arcs[:, :, layer_idx]], dim=1)
         num_keys = keys_values.shape[1]
         keys = keys_values[:, :, :attention_dim].reshape(num_states, num_keys, num_heads, head_dim).transpose(1, 2)
         values = keys_values[:, :, attention_dim:].reshape(num_states, num_keys, num_heads, head_dim).transpose(1, 2)
 
-        max_candidates = max(len(state.current_heads) - 1 + state.word_position for state in states)
         queries = arc_hx.new_zeros(num_states, max_candidates, attention_dim)
-        queries = torch.index_put(queries, (candidate_states, candidate_slots), self.arc_query(arc_hx))
+        queries = torch.index_put(queries, (candidate_states, candidate_slots), layer.query(arc_hx))
         queries = queries.reshape(num_states, max_candidates, num_heads, head_dim).transpose(1, 2)
 
         context = nn.functional.scaled_dot_product_attention(queries, keys, values, attn_mask=mask.view(num_states, 1, 1, num_keys))
         context = context.transpose(1, 2).reshape(num_states, max_candidates, attention_dim)
         # scaling the weights rather than the output means the backward pass
         # doesn't need to keep the full size output for every candidate
-        gate = self.arc_attention_gate
         return nn.functional.linear(context[candidate_states, candidate_slots],
-                                    self.arc_attention_output.weight * gate, self.arc_attention_output.bias * gate)
+                                    layer.output.weight * layer.gate, layer.output.bias * layer.gate)
 
     def store_chosen_arcs(self, states, transitions, scores):
         """
         Adds the arc of each attachment in transitions to its state's ChosenArcs
 
-        The arc is the output of merge_output for that attachment, before
-        the attention, stored as its keys and values.  All of the states
-        get the updated buffer, whether or not they built an arc.
+        For each layer, the arc in scores.arc_hx for that attachment is
+        stored as that layer's keys and values.  All of the states get the
+        updated buffer, whether or not they built an arc.
         """
         buffer = states[0].chosen_arcs.buffer
         rows, slots, arc_rows = [], [], []
@@ -593,7 +619,9 @@ class TransitionParser(EmbeddingParser):
             built.append(1)
         if len(rows) > 0:
             index = get_long_tensor_deferred([rows, slots, arc_rows], buffer.device)
-            buffer = torch.index_put(buffer, (index[0], index[1]), self.arc_key_value(scores.arc_hx[index[2]]))
+            keys_values = torch.stack([layer.key_value(arcs[index[2]])
+                                       for layer, arcs in zip(self.arc_attention_layers, scores.arc_hx)], dim=1)
+            buffer = torch.index_put(buffer, (index[0], index[1]), keys_values)
         return [state._replace(chosen_arcs=ChosenArcs(buffer, state.chosen_arcs.row, state.chosen_arcs.count + new_arcs))
                 for state, new_arcs in zip(states, built)]
 
@@ -824,10 +852,19 @@ class TransitionParser(EmbeddingParser):
             right_arc_hx = self.merge_output_right(right_arc_hx)
 
             if self.use_arc_attention:
-                # the arcs before the attention are what is stored when an arc is built
                 arc_hx = torch.cat([left_arc_hx, right_arc_hx], dim=0)
-                attended = arc_hx + self.attend_to_arcs(states, arc_hx, candidate_states, candidate_index[-1])
-                left_arc_hx, right_arc_hx = attended[:num_left], attended[num_left:]
+                chosen_arcs, mask = self.gather_chosen_arcs(states, device)
+                max_candidates = max(len(state.current_heads) - 1 + state.word_position for state in states)
+                layer_inputs = []
+                for layer_idx in range(len(self.arc_attention_layers)):
+                    layer_inputs.append(arc_hx)
+                    arc_hx = arc_hx + self.attend_to_arcs(layer_idx, chosen_arcs, mask, arc_hx, candidate_states, candidate_index[-1], max_candidates)
+                left_arc_hx, right_arc_hx = arc_hx[:num_left], arc_hx[num_left:]
+                # what is stored for each layer when an arc is built
+                if self.arc_attention_store == 'output':
+                    stored_arcs = [arc_hx] * len(self.arc_attention_layers)
+                else:
+                    stored_arcs = layer_inputs
 
             left_output = self.output_left_transition(self.drop(self.nonlinearity(left_arc_hx))).squeeze(1)
             left_deprels = self.output_left_deprel(self.drop(self.nonlinearity(left_arc_hx)))
@@ -837,7 +874,7 @@ class TransitionParser(EmbeddingParser):
             output = output.index_put((candidate_states, candidate_cols), torch.cat([left_output, right_output]))
 
         scores = TransitionScores(output, output_lens, left_deprels, right_deprels, candidates.left_offsets, candidates.right_offsets,
-                                  arc_hx if self.use_arc_attention and len(left_words) > 0 else None)
+                                  stored_arcs if self.use_arc_attention and len(left_words) > 0 else None)
         return scores, transition_h0, transition_c0, partial_tree_h0, partial_tree_c0
 
     def update_subtree_embeddings(self, states, transitions):
@@ -1290,7 +1327,7 @@ class TransitionParser(EmbeddingParser):
         chosen_arcs = None
         if self.use_arc_attention:
             # each sentence builds at most one arc per word
-            chosen_arcs = lstm_outputs.new_zeros(len(states), max_len, self.args['transition_arc_attention_dim'] * 2)
+            chosen_arcs = lstm_outputs.new_zeros(len(states), max_len, len(self.arc_attention_layers), self.args['transition_arc_attention_dim'] * 2)
         for state_idx, (state, lstm_output, sentlen) in enumerate(zip(states, lstm_outputs, sentlens)):
             # the sentences are all prepended with root
             # which is fine, since we need an embedding for word 0

@@ -119,6 +119,17 @@ def position_model(tmp_path_factory):
 def arc_model(tmp_path_factory):
     return build_transition_model(tmp_path_factory.mktemp("arc_model"), ["--transition_arc_attention", "--transition_arc_attention_dim", "16", "--transition_arc_attention_heads", "2"])
 
+ARC_ARGS = ["--transition_arc_attention", "--transition_arc_attention_dim", "16", "--transition_arc_attention_heads", "2"]
+
+@pytest.fixture(scope="module")
+def two_layer_model(tmp_path_factory):
+    return build_transition_model(tmp_path_factory.mktemp("two_layer_model"), ARC_ARGS + ["--transition_arc_attention_layers", "2"])
+
+@pytest.fixture(scope="module")
+def two_layer_output_model(tmp_path_factory):
+    return build_transition_model(tmp_path_factory.mktemp("two_layer_output_model"),
+                                  ARC_ARGS + ["--transition_arc_attention_layers", "2", "--transition_arc_attention_store", "output"])
+
 @pytest.fixture(scope="module")
 def lookahead_model(tmp_path_factory):
     return build_transition_model(tmp_path_factory.mktemp("lookahead_model"), ["--transition_lookahead"])
@@ -307,8 +318,8 @@ def test_store_chosen_arcs(arc_model, transition, col):
     stored = model.store_chosen_arcs([state], [transition], scores)[0]
     assert stored.chosen_arcs.count == 1
     assert stored.chosen_arcs.row == 0
-    expected = model.arc_key_value(scores.arc_hx[row])
-    assert torch.allclose(stored.chosen_arcs.buffer[0, 0], expected)
+    expected = model.arc_attention_layers[0].key_value(scores.arc_hx[0][row])
+    assert torch.allclose(stored.chosen_arcs.buffer[0, 0, 0], expected)
     assert stored.chosen_arcs.buffer[0, 1:].abs().sum() == 0
 
     # a Shift doesn't build an arc, but still gets the updated buffer
@@ -326,7 +337,7 @@ def test_attend_to_chosen_arcs(arc_model):
     word_embeddings = torch.randn(2, num_words + 1, model.args['hidden_dim'] * 2)
     text = [["w%d" % idx for idx in range(num_words)]] * 2
     states = model.build_initial_states(None, None, text, word_embeddings, [num_words + 1] * 2)
-    buffer = torch.randn(2, num_words + 1, model.args['transition_arc_attention_dim'] * 2, requires_grad=True)
+    buffer = torch.randn(2, num_words + 1, 1, model.args['transition_arc_attention_dim'] * 2, requires_grad=True)
     states = [states[0]._replace(current_heads=[1, 3], word_position=4, chosen_arcs=ChosenArcs(buffer, 0, 2)),
               states[1]._replace(current_heads=[5, 7], word_position=7, chosen_arcs=ChosenArcs(buffer, 1, 3))]
     candidates = attachment_candidates(states)
@@ -336,7 +347,7 @@ def test_attend_to_chosen_arcs(arc_model):
     for state_idx, col in zip(candidates.left_states + candidates.right_states, candidates.left_cols + candidates.right_cols):
         score = scores.output_hx[state_idx, col]
         grad = torch.autograd.grad(score, buffer, retain_graph=True)[0]
-        used = grad.norm(dim=2)
+        used = grad.flatten(2).norm(dim=2)
         # only this state's arcs, and only the ones it has built
         assert torch.all(used[state_idx, :counts[state_idx]] > 0)
         assert torch.all(used[state_idx, counts[state_idx]:] == 0)
@@ -355,6 +366,60 @@ def test_attend_to_arc_start(arc_model):
     for col in candidates.left_cols + candidates.right_cols:
         score = scores.output_hx[0, col]
         assert torch.isfinite(score)
-        start_grad, gate_grad = torch.autograd.grad(score, [model.arc_start, model.arc_attention_gate], retain_graph=True)
+        start_grad, gate_grad = torch.autograd.grad(score, [model.arc_start, model.arc_attention_layers[0].gate], retain_graph=True)
         assert start_grad.norm() > 0
         assert gate_grad.abs() > 0
+
+def test_two_layers(two_layer_model):
+    """
+    With two layers, the scores use both layers, and each layer stores the arc's input to it
+    """
+    torch.manual_seed(1234)
+    model = two_layer_model
+    heads, word_position = STATES[0]
+    state, _ = state_with_embeddings(model, heads, word_position)
+    candidates = attachment_candidates([state])
+    scores = model.forward([state])[0]
+    gates = [layer.gate for layer in model.arc_attention_layers]
+    for col in candidates.left_cols + candidates.right_cols:
+        grads = torch.autograd.grad(scores.output_hx[0, col], gates, retain_graph=True)
+        assert all(grad.abs() > 0 for grad in grads)
+
+    # the input to the first layer is merge_output, which doesn't use the attention,
+    # and the input to the second layer is the output of the first
+    assert len(scores.arc_hx) == 2
+    first_grads = torch.autograd.grad(scores.arc_hx[0].sum(), gates, retain_graph=True, allow_unused=True)
+    assert all(grad is None for grad in first_grads)
+    second_grads = torch.autograd.grad(scores.arc_hx[1].sum(), gates, retain_graph=True, allow_unused=True)
+    assert second_grads[0].abs() > 0
+    assert second_grads[1] is None
+
+    # PL attaches 6 to 3, which is column 4
+    row = (candidates.left_cols + candidates.right_cols).index(4)
+    stored = model.store_chosen_arcs([state], [ProjectiveLeft("dep")], scores)[0]
+    for layer_idx, layer in enumerate(model.arc_attention_layers):
+        expected = layer.key_value(scores.arc_hx[layer_idx][row])
+        assert torch.allclose(stored.chosen_arcs.buffer[0, 0, layer_idx], expected)
+
+def test_two_layers_store_output(two_layer_output_model):
+    """
+    With --transition_arc_attention_store output, every layer stores the output of the last layer
+    """
+    torch.manual_seed(1234)
+    model = two_layer_output_model
+    heads, word_position = STATES[0]
+    state, _ = state_with_embeddings(model, heads, word_position)
+    candidates = attachment_candidates([state])
+    scores = model.forward([state])[0]
+    assert len(scores.arc_hx) == 2
+    assert scores.arc_hx[0] is scores.arc_hx[1]
+    # the output of the last layer has been through both layers of attention
+    gates = [layer.gate for layer in model.arc_attention_layers]
+    grads = torch.autograd.grad(scores.arc_hx[0].sum(), gates, retain_graph=True)
+    assert all(grad.abs() > 0 for grad in grads)
+
+    row = (candidates.left_cols + candidates.right_cols).index(4)
+    stored = model.store_chosen_arcs([state], [ProjectiveLeft("dep")], scores)[0]
+    for layer_idx, layer in enumerate(model.arc_attention_layers):
+        expected = layer.key_value(scores.arc_hx[-1][row])
+        assert torch.allclose(stored.chosen_arcs.buffer[0, 0, layer_idx], expected)
