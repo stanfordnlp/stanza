@@ -20,6 +20,7 @@ default_treebanks = {
     "ar":      "padt",
     "as":      "aiw",
     "be":      "hse",
+    "bho":     "combined",
     "bg":      "btb",
     "bor":     "bdt",
     "bxr":     "bdt",
