@@ -416,7 +416,7 @@ default_ners = {
     "hu": "combined",
     "hy": "armtdp",
     "it": "fbk",
-    "ja": "gsd",
+    "ja": "gsd_charlm",
     "kk": "kazNERD",
     "mr": "l3cube",
     "my": "ucsy",
