@@ -19,7 +19,7 @@ from stanza.models.common.bert_embedding import cloned_feature, extract_bert_emb
 pytestmark = [pytest.mark.travis, pytest.mark.pipeline]
 
 SPECIALS = ["[CLS]", "</s>", "<unk>", "<pad>"]
-PIECES = ["▁", "英国", "外務", "大臣", "で", "▁ある", "ある", "▁その", "その", "nhs", "N", "H", "S", "。", "の", "議員"]
+PIECES = ["▁", "英国", "外務", "大臣", "で", "▁ある", "ある", "▁その", "その", "nhs", "N", "H", "S", "。", "の", "議員", "-"]
 
 RINNA = "rinna/japanese-roberta-base"
 OTHER = "fake/japanese-roberta"
@@ -78,10 +78,17 @@ def test_tokenize_padding(tokenizer):
 
 def test_word_with_no_pieces(tokenizer):
     """
-    A word which is only a space marker gets the unknown token, so every word has a piece
+    A word which is only a space marker gets the pieces of "-", as fix_blank_tokens does, so every word has a piece
     """
     tokenized = tokenize_rinna(tokenizer, [["英国", " ", "議員"]])
-    assert pieces(tokenizer, tokenized) == ["[CLS]", "英国", "<unk>", "議員", "</s>"]
+    assert pieces(tokenizer, tokenized) == ["[CLS]", "英国", "-", "議員", "</s>"]
+
+def test_extract_word_with_no_pieces(tokenizer, model):
+    """
+    A word with no pieces of its own still gets a vector, through the rinna tokenization
+    """
+    features = extract_bert_embeddings(RINNA, tokenizer, model, [["英国", " ", "議員"]], "cpu", keep_endpoints=False)
+    assert features[0].shape == (3, 16)
 
 def capture_position_ids(model):
     captured = []

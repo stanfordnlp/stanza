@@ -529,9 +529,10 @@ def tokenize_rinna(tokenizer, data):
     first piece which is only the space marker is dropped, and a first
     piece which starts with it, such as ▁ある, is resegmented without
     it by the tokenizer's own model.  Each piece still belongs to
-    exactly one word.  A word left with no pieces gets the unknown
-    token.  Each sentence starts with [CLS], and the tokenizer's own
-    special tokens stay where it put them.
+    exactly one word.  A word left with no pieces gets the pieces of
+    "-", as fix_blank_tokens does for the other transformers.  Each
+    sentence starts with [CLS], and the tokenizer's own special
+    tokens stay where it put them.
 
     Requires a fast tokenizer, as the resegmenting uses its model
     """
@@ -540,6 +541,7 @@ def tokenize_rinna(tokenizer, data):
     data = [[word.lower() for word in sentence] for sentence in data]
     tokenized = tokenizer(data, is_split_into_words=True, return_attention_mask=False)
     segmenter = tokenizer.backend_tokenizer.model
+    blank_word_ids = [token.id for token in segmenter.tokenize("-")]
 
     all_ids = []
     all_word_ids = []
@@ -569,7 +571,7 @@ def tokenize_rinna(tokenizer, data):
         sentence_word_ids = [None] * len(sentence_ids)
         for word_id, piece_ids in enumerate(word_pieces):
             if len(piece_ids) == 0:
-                piece_ids = [tokenizer.unk_token_id]
+                piece_ids = blank_word_ids
             sentence_ids.extend(piece_ids)
             sentence_word_ids.extend([word_id] * len(piece_ids))
         sentence_ids.extend(suffix)
@@ -600,15 +602,45 @@ def convert_to_position_list(sentence, offsets):
             break
     return list_offsets
 
+def features_from_tokenized(model, tokenizer, tokenized, list_offsets, device, keep_endpoints, detach, bert_layer_mix, position_zero=False):
+    """
+    Run the transformer over tokenized sentences and pick out one vector per word
+
+    list_offsets has, for each sentence, the position of each word's
+    piece, with the start and end tokens at either end
+    """
+    features = []
+    for i in range(int(math.ceil(len(list_offsets)/128))):
+        attention_tensor = torch.tensor(tokenized['attention_mask'][128*i:128*i+128], device=device)
+        id_tensor = torch.tensor(tokenized['input_ids'][128*i:128*i+128], device=device)
+        features += build_cloned_features(model, tokenizer, attention_tensor, id_tensor, detach, bert_layer_mix, device, position_zero)
+
+    processed = []
+    #process the output
+    if not keep_endpoints:
+        #remove the bos and eos tokens
+        list_offsets = [sent[1:-1] for sent in list_offsets]
+    for feature, offsets in zip(features, list_offsets):
+        new_sent = feature[offsets]
+        processed.append(new_sent)
+
+    return processed
+
+def extract_rinna_embeddings(model_name, tokenizer, model, data, device, keep_endpoints, detach, bert_layer_mix):
+    """
+    Extract embeddings from a rinna transformer, tokenized as tokenize_rinna describes
+
+    The position ids start from 0, as rinna's model card says
+    """
+    tokenized = tokenize_rinna(tokenizer, data)
+    # tokenize_rinna gives every word at least one piece
+    list_offsets = [convert_to_position_list(data[idx], tokenized.word_ids(batch_index=idx)) for idx in range(len(data))]
+    return features_from_tokenized(model, tokenizer, tokenized, list_offsets, device, keep_endpoints, detach, bert_layer_mix, position_zero=True)
+
 def extract_base_embeddings(model_name, tokenizer, model, data, device, keep_endpoints, detach, bert_layer_mix):
-    # rinna's position ids start from 0
-    position_zero = is_rinna_model(model_name)
-    if is_rinna_model(model_name):
-        tokenized = tokenize_rinna(tokenizer, data)
-    else:
-        #add add_prefix_space = True for RoBerTa-- error if not
-        # using attention masks makes contextual embeddings much more useful for downstream tasks
-        tokenized = tokenizer(data, padding="longest", is_split_into_words=True, return_offsets_mapping=False, return_attention_mask=True)
+    #add add_prefix_space = True for RoBerTa-- error if not
+    # using attention masks makes contextual embeddings much more useful for downstream tasks
+    tokenized = tokenizer(data, padding="longest", is_split_into_words=True, return_offsets_mapping=False, return_attention_mask=True)
     list_offsets = []
     for idx in range(len(data)):
         converted_offsets = convert_to_position_list(data[idx], tokenized.word_ids(batch_index=idx))
@@ -635,23 +667,7 @@ def extract_base_embeddings(model_name, tokenizer, model, data, device, keep_end
     if any(any(x is None for x in converted_offsets) for converted_offsets in list_offsets):
         raise ValueError("OOPS, hit None when preparing to use transformer at idx {}\ndata[idx]: {}\nlist_offsets[idx]: {}\ntokenizer output: {}".format(idx, data[idx], list_offsets[idx], tokenized))
 
-
-    features = []
-    for i in range(int(math.ceil(len(data)/128))):
-        attention_tensor = torch.tensor(tokenized['attention_mask'][128*i:128*i+128], device=device)
-        id_tensor = torch.tensor(tokenized['input_ids'][128*i:128*i+128], device=device)
-        features += build_cloned_features(model, tokenizer, attention_tensor, id_tensor, detach, bert_layer_mix, device, position_zero)
-
-    processed = []
-    #process the output
-    if not keep_endpoints:
-        #remove the bos and eos tokens
-        list_offsets = [sent[1:-1] for sent in list_offsets]
-    for feature, offsets in zip(features, list_offsets):
-        new_sent = feature[offsets]
-        processed.append(new_sent)
-
-    return processed
+    return features_from_tokenized(model, tokenizer, tokenized, list_offsets, device, keep_endpoints, detach, bert_layer_mix)
 
 def extract_bert_embeddings(model_name, tokenizer, model, data, device, keep_endpoints, detach=True, bert_layer_mix=None, peft_name=None):
     """
@@ -659,8 +675,6 @@ def extract_bert_embeddings(model_name, tokenizer, model, data, device, keep_end
 
     data: list of list of string (the text tokens)
     bert_layer_mix: how to average the final layers.  If None, the average of -2, -3, -4 is returned
-
-    The rinna transformers are tokenized as their pretraining text was, see tokenize_rinna
     """
     # TODO: can maybe cache this value for a model and save some time
     # TODO: too bad it isn't thread safe, but then again, who does?
@@ -687,6 +701,9 @@ def extract_bert_embeddings(model_name, tokenizer, model, data, device, keep_end
 
     if "LLaMA" in model_name:
         return extract_llama_embeddings(model_name, tokenizer, model, data, device, keep_endpoints, detach, bert_layer_mix)
+
+    if is_rinna_model(model_name):
+        return extract_rinna_embeddings(model_name, tokenizer, model, data, device, keep_endpoints, detach, bert_layer_mix)
 
     return extract_base_embeddings(model_name, tokenizer, model, data, device, keep_endpoints, detach, bert_layer_mix)
 
