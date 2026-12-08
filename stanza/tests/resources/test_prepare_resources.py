@@ -64,6 +64,8 @@ def fake_config(monkeypatch):
     for name in EMPTY_CONFIG:
         monkeypatch.setattr(prepare_resources, name, {})
     monkeypatch.setattr(prepare_resources, "known_nicknames", lambda: ["transformer"])
+    # nothing published, unless a test says otherwise, so no test reads stanza-resources from the network
+    monkeypatch.setattr(prepare_resources, "default_published_resources", lambda resources_version: "none")
 
 def model_contents(model):
     """
@@ -694,14 +696,20 @@ def test_error_keeps_existing_output(monkeypatch, fake_config, input_dir, output
     assert (output_dir / "resources.json").read_text() == before
 
 
-def alternates_in(resources):
+RV = prepare_resources.__resources_version__
+
+def fallbacks_in(resources):
     """
-    All the alternate md5s in a resources dict, as {(lang, processor, package): md5} with processor "default.zip" for the zips
+    All the fallbacks in a resources dict, as {(lang, processor, package): value}
+
+    processor is "default.zip" for alternate_default_md5 and "version" for alternate_model_version
     """
     found = {}
     for lang, lang_resources in resources.items():
         if not isinstance(lang_resources, dict) or 'alias' in lang_resources:
             continue
+        if 'alternate_model_version' in lang_resources:
+            found[(lang, "version", None)] = lang_resources['alternate_model_version']
         if 'alternate_default_md5' in lang_resources:
             found[(lang, "default.zip", None)] = lang_resources['alternate_default_md5']
         for processor in prepare_resources.PROCESSORS:
@@ -710,85 +718,193 @@ def alternates_in(resources):
                     found[(lang, processor, package)] = entry['alternate_md5']
     return found
 
-def test_no_alternates_on_first_build(monkeypatch, fake_config, input_dir, output_dir, capsys):
-    resources = run_prepare(monkeypatch, input_dir, output_dir)
-    assert alternates_in(resources) == {}
-    # a rerun with nothing changed doesn't add any either
-    resources = run_prepare(monkeypatch, input_dir, output_dir)
-    assert alternates_in(resources) == {}
-    assert "clear_alternate_md5" not in capsys.readouterr().out
+def versions_of(resources):
+    return {lang: resources[lang]["model_version"] for lang in ("en", "fr", "multilingual")}
 
-def test_alternate_md5_recorded(monkeypatch, fake_config, input_dir, output_dir, capsys):
-    first = run_prepare(monkeypatch, input_dir, output_dir)
+@pytest.fixture
+def published_path(tmp_path):
+    return tmp_path / "published" / ("resources_%s.json" % RV)
+
+def publish(output_dir, published_path):
+    """
+    Copy the output resources.json to where the published one lives, as pushing it to stanza-resources would
+    """
+    published_path.parent.mkdir(parents=True, exist_ok=True)
+    published_path.write_text((output_dir / "resources.json").read_text())
+
+def run_published(monkeypatch, input_dir, output_dir, published_path, *extra_args):
+    return run_prepare(monkeypatch, input_dir, output_dir, "--published_resources", str(published_path), *extra_args)
+
+def read_tags(output_dir):
+    with open(output_dir / prepare_resources.TAGS_FILE) as fin:
+        return [tuple(line.split()) for line in fin]
+
+def test_model_version_helpers():
+    assert prepare_resources.is_model_version_of("1.16.0", "1.16.0")
+    assert prepare_resources.is_model_version_of("1.16.0.12", "1.16.0")
+    assert not prepare_resources.is_model_version_of("1.16.0.0", "1.16.0")
+    assert not prepare_resources.is_model_version_of("1.16.1", "1.16.0")
+    assert not prepare_resources.is_model_version_of("1.16.0.x", "1.16.0")
+    assert not prepare_resources.is_model_version_of("1.16.01", "1.16.0")
+    assert prepare_resources.next_model_version("1.16.0", "1.16.0") == "1.16.0.1"
+    assert prepare_resources.next_model_version("1.16.0.9", "1.16.0") == "1.16.0.10"
+
+def test_versions_first_build(monkeypatch, fake_config, input_dir, output_dir, capsys):
+    """
+    With nothing published, every language gets the release version and needs a tag
+    """
+    resources = run_prepare(monkeypatch, input_dir, output_dir)
+    assert versions_of(resources) == {"en": RV, "fr": RV, "multilingual": RV}
+    assert fallbacks_in(resources) == {}
+    assert read_tags(output_dir) == [("en", "v" + RV), ("fr", "v" + RV), ("multilingual", "v" + RV)]
+    assert "3 language(s) need a new tag" in capsys.readouterr().out
+
+def test_versions_rebuild_before_release(monkeypatch, fake_config, input_dir, output_dir):
+    """
+    Changes before anything is published don't bump the version
+    """
+    run_prepare(monkeypatch, input_dir, output_dir)
     write_model(input_dir, "pos", "en_ewt_charlm_tagger.pt", b"retrained en pos model")
-    # a brand new model has no previous md5, so it gets no alternate
-    write_model(input_dir, "pos", "en_new_nocharlm_tagger.pt")
+    resources = run_prepare(monkeypatch, input_dir, output_dir)
+    assert versions_of(resources) == {"en": RV, "fr": RV, "multilingual": RV}
+    assert fallbacks_in(resources) == {}
+
+def test_versions_published_without_model_version(monkeypatch, fake_config, input_dir, output_dir, published_path):
+    """
+    A resources.json published before model versions existed has no tags to fall back to
+
+    so even languages whose files changed get the release version, with no fallbacks
+    """
+    run_prepare(monkeypatch, input_dir, output_dir)
+    resources = read_resources(output_dir)
+    for lang in ("en", "fr", "multilingual"):
+        del resources[lang]["model_version"]
+    published_path.parent.mkdir(parents=True)
+    published_path.write_text(json.dumps(resources))
+
+    write_model(input_dir, "pos", "en_ewt_charlm_tagger.pt", b"retrained en pos model")
+    resources = run_published(monkeypatch, input_dir, output_dir, published_path)
+    assert versions_of(resources) == {"en": RV, "fr": RV, "multilingual": RV}
+    assert fallbacks_in(resources) == {}
+    assert len(read_tags(output_dir)) == 3
+
+def test_versions_unchanged_after_publish(monkeypatch, fake_config, input_dir, output_dir, published_path, capsys):
+    run_prepare(monkeypatch, input_dir, output_dir)
+    publish(output_dir, published_path)
     capsys.readouterr()
 
-    second = run_prepare(monkeypatch, input_dir, output_dir)
-    assert alternates_in(second) == {
+    resources = run_published(monkeypatch, input_dir, output_dir, published_path)
+    assert versions_of(resources) == {"en": RV, "fr": RV, "multilingual": RV}
+    assert fallbacks_in(resources) == {}
+    assert read_tags(output_dir) == []
+    out = capsys.readouterr().out
+    assert "Nothing new to tag" in out
+    assert "new model version" not in out
+
+def test_versions_update(monkeypatch, fake_config, input_dir, output_dir, published_path, capsys):
+    first = run_prepare(monkeypatch, input_dir, output_dir)
+    publish(output_dir, published_path)
+    write_model(input_dir, "pos", "en_ewt_charlm_tagger.pt", b"retrained en pos model")
+    capsys.readouterr()
+
+    second = run_published(monkeypatch, input_dir, output_dir, published_path)
+    assert versions_of(second) == {"en": RV + ".1", "fr": RV, "multilingual": RV}
+    assert fallbacks_in(second) == {
+        ("en", "version", None): RV,
         ("en", "pos", "ewt_charlm"): first["en"]["pos"]["ewt_charlm"]["md5"],
         ("en", "default.zip", None): first["en"]["default_md5"],
     }
-    assert second["en"]["pos"]["ewt_charlm"]["md5"] != first["en"]["pos"]["ewt_charlm"]["md5"]
-    assert second["en"]["default_md5"] != first["en"]["default_md5"]
-
+    assert read_tags(output_dir) == [("en", "v%s.1" % RV)]
     out = capsys.readouterr().out
-    assert "1 model(s) changed" in out
-    assert "en pos ewt_charlm" in out
-    assert "1 default.zip file(s) changed" in out
-    assert "--packages_only --clear_alternate_md5" in out
+    assert "en: %s -> %s.1  (2 file(s) added, removed or changed)" % (RV, RV) in out
+    assert "create_tag('stanfordnlp/stanza-en', tag='v%s.1')" % RV in out
 
-def test_alternate_md5_kept_when_unchanged(monkeypatch, fake_config, input_dir, output_dir):
+def test_versions_rebuild_before_publishing_update(monkeypatch, fake_config, input_dir, output_dir, published_path):
     """
-    A rerun after an update keeps the alternates, since the upload may not have happened yet
-    """
-    run_prepare(monkeypatch, input_dir, output_dir)
-    write_model(input_dir, "pos", "en_ewt_charlm_tagger.pt", b"retrained en pos model")
-    second = run_prepare(monkeypatch, input_dir, output_dir)
-    assert len(alternates_in(second)) == 2
-
-    counter = CopyCounter(monkeypatch)
-    third = run_prepare(monkeypatch, input_dir, output_dir)
-    assert counter.copied == []
-    assert third == second
-
-def test_alternate_md5_replaced_on_second_change(monkeypatch, fake_config, input_dir, output_dir):
-    """
-    When a model changes twice, the alternate is the md5 from just before the latest change
-    """
-    run_prepare(monkeypatch, input_dir, output_dir)
-    write_model(input_dir, "pos", "en_ewt_charlm_tagger.pt", b"retrained once")
-    second = run_prepare(monkeypatch, input_dir, output_dir)
-    write_model(input_dir, "pos", "en_ewt_charlm_tagger.pt", b"retrained twice")
-    third = run_prepare(monkeypatch, input_dir, output_dir)
-
-    assert third["en"]["pos"]["ewt_charlm"]["alternate_md5"] == second["en"]["pos"]["ewt_charlm"]["md5"]
-    assert third["en"]["alternate_default_md5"] == second["en"]["default_md5"]
-
-def test_alternate_md5_lang(monkeypatch, fake_config, input_dir, output_dir):
-    """
-    With --lang, the updated language gets alternates and the other languages keep theirs
-    """
-    run_prepare(monkeypatch, input_dir, output_dir)
-    write_model(input_dir, "pos", "en_ewt_charlm_tagger.pt", b"retrained en pos model")
-    second = run_prepare(monkeypatch, input_dir, output_dir)
-
-    write_model(input_dir, "pos", "fr_gsd_nocharlm_tagger.pt", b"retrained fr pos model")
-    third = run_prepare(monkeypatch, input_dir, output_dir, "--lang", "fr")
-    assert third["en"] == second["en"]
-    assert third["fr"]["pos"]["gsd_nocharlm"]["alternate_md5"] == second["fr"]["pos"]["gsd_nocharlm"]["md5"]
-    assert third["fr"]["alternate_default_md5"] == second["fr"]["default_md5"]
-    assert len(alternates_in(third)) == 4
-
-def test_alternate_md5_after_interrupted_zips(monkeypatch, fake_config, input_dir, output_dir):
-    """
-    If a run is interrupted while zipping, the next run still records the default.zip alternate
-
-    The preliminary resources.json written before the zips are built
-    has to carry the previous default_md5 for this to work.
+    Rebuilding before the update is published neither bumps again nor points the fallback at the unpublished build
     """
     first = run_prepare(monkeypatch, input_dir, output_dir)
+    publish(output_dir, published_path)
+    write_model(input_dir, "pos", "en_ewt_charlm_tagger.pt", b"retrained once")
+    run_published(monkeypatch, input_dir, output_dir, published_path)
+    write_model(input_dir, "pos", "en_ewt_charlm_tagger.pt", b"retrained twice")
+    third = run_published(monkeypatch, input_dir, output_dir, published_path)
+
+    assert third["en"]["model_version"] == RV + ".1"
+    assert third["en"]["alternate_model_version"] == RV
+    assert third["en"]["pos"]["ewt_charlm"]["alternate_md5"] == first["en"]["pos"]["ewt_charlm"]["md5"]
+    assert third["en"]["alternate_default_md5"] == first["en"]["default_md5"]
+
+def test_versions_second_update(monkeypatch, fake_config, input_dir, output_dir, published_path):
+    run_prepare(monkeypatch, input_dir, output_dir)
+    publish(output_dir, published_path)
+    write_model(input_dir, "pos", "en_ewt_charlm_tagger.pt", b"retrained once")
+    second = run_published(monkeypatch, input_dir, output_dir, published_path)
+    publish(output_dir, published_path)
+
+    write_model(input_dir, "depparse", "en_ewt_charlm_parser.pt", b"retrained parser")
+    third = run_published(monkeypatch, input_dir, output_dir, published_path)
+    assert third["en"]["model_version"] == RV + ".2"
+    # the fallbacks are relative to the published RV.1: the tagger is the same there, so it has none
+    assert {key: value for key, value in fallbacks_in(third).items() if key[0] == "en"} == {
+        ("en", "version", None): RV + ".1",
+        ("en", "depparse", "ewt_charlm"): second["en"]["depparse"]["ewt_charlm"]["md5"],
+        ("en", "default.zip", None): second["en"]["default_md5"],
+    }
+
+def test_versions_unchanged_keeps_published_fallbacks(monkeypatch, fake_config, input_dir, output_dir, published_path):
+    run_prepare(monkeypatch, input_dir, output_dir)
+    publish(output_dir, published_path)
+    write_model(input_dir, "pos", "en_ewt_charlm_tagger.pt", b"retrained en pos model")
+    second = run_published(monkeypatch, input_dir, output_dir, published_path)
+    publish(output_dir, published_path)
+
+    counter = CopyCounter(monkeypatch)
+    third = run_published(monkeypatch, input_dir, output_dir, published_path)
+    assert counter.copied == []
+    assert third == second
+    assert read_tags(output_dir) == []
+
+@pytest.mark.parametrize("change", ["add", "remove"])
+def test_versions_added_or_removed_model(monkeypatch, fake_config, input_dir, output_dir, published_path, change):
+    """
+    Adding or removing a model is a new version too.  Neither change has a file to fall back to
+    """
+    run_prepare(monkeypatch, input_dir, output_dir)
+    publish(output_dir, published_path)
+    if change == "add":
+        write_model(input_dir, "pos", "fr_extra_nocharlm_tagger.pt")
+    else:
+        os.remove(input_dir / "lemma" / "en_ewt_charlm_lemmatizer.pt")
+    lang = "fr" if change == "add" else "en"
+
+    resources = run_published(monkeypatch, input_dir, output_dir, published_path)
+    assert resources[lang]["model_version"] == RV + ".1"
+    assert fallbacks_in(resources) == {(lang, "version", None): RV}
+    assert read_tags(output_dir) == [(lang, "v%s.1" % RV)]
+
+def test_versions_lang(monkeypatch, fake_config, input_dir, output_dir, published_path):
+    """
+    With --lang, the tags to create still include earlier unpublished updates of other languages
+    """
+    run_prepare(monkeypatch, input_dir, output_dir)
+    publish(output_dir, published_path)
+    write_model(input_dir, "pos", "en_ewt_charlm_tagger.pt", b"retrained en pos model")
+    second = run_published(monkeypatch, input_dir, output_dir, published_path)
+
+    write_model(input_dir, "pos", "fr_gsd_nocharlm_tagger.pt", b"retrained fr pos model")
+    third = run_published(monkeypatch, input_dir, output_dir, published_path, "--lang", "fr")
+    assert third["en"] == second["en"]
+    assert versions_of(third) == {"en": RV + ".1", "fr": RV + ".1", "multilingual": RV}
+    assert third["fr"]["alternate_model_version"] == RV
+    assert read_tags(output_dir) == [("en", "v%s.1" % RV), ("fr", "v%s.1" % RV)]
+
+def test_versions_after_interrupted_zips(monkeypatch, fake_config, input_dir, output_dir, published_path):
+    """
+    A run interrupted while zipping doesn't change what the next run assigns
+    """
+    first = run_prepare(monkeypatch, input_dir, output_dir)
+    publish(output_dir, published_path)
     write_model(input_dir, "pos", "en_ewt_charlm_tagger.pt", b"retrained en pos model")
 
     def interrupted(*args, **kwargs):
@@ -796,58 +912,114 @@ def test_alternate_md5_after_interrupted_zips(monkeypatch, fake_config, input_di
     with monkeypatch.context() as m:
         m.setattr(prepare_resources, "build_default_zips", interrupted)
         with pytest.raises(KeyboardInterrupt):
-            run_prepare(monkeypatch, input_dir, output_dir)
-    preliminary = read_resources(output_dir)
-    assert preliminary["en"]["default_md5"] == first["en"]["default_md5"]
-    assert preliminary["en"]["pos"]["ewt_charlm"]["alternate_md5"] == first["en"]["pos"]["ewt_charlm"]["md5"]
+            run_published(monkeypatch, input_dir, output_dir, published_path)
 
-    second = run_prepare(monkeypatch, input_dir, output_dir)
-    assert alternates_in(second) == {
-        ("en", "pos", "ewt_charlm"): first["en"]["pos"]["ewt_charlm"]["md5"],
-        ("en", "default.zip", None): first["en"]["default_md5"],
-    }
+    second = run_published(monkeypatch, input_dir, output_dir, published_path)
+    assert second["en"]["model_version"] == RV + ".1"
+    assert second["en"]["alternate_default_md5"] == first["en"]["default_md5"]
     assert second["en"]["default_md5"] != first["en"]["default_md5"]
 
-def test_clear_alternate_md5_packages_only(monkeypatch, fake_config, input_dir, output_dir, capsys):
+def test_clear_fallbacks_packages_only(monkeypatch, fake_config, input_dir, output_dir, published_path, capsys):
     run_prepare(monkeypatch, input_dir, output_dir)
+    publish(output_dir, published_path)
     write_model(input_dir, "pos", "en_ewt_charlm_tagger.pt", b"retrained en pos model")
     write_model(input_dir, "pos", "fr_gsd_nocharlm_tagger.pt", b"retrained fr pos model")
-    second = run_prepare(monkeypatch, input_dir, output_dir)
-    assert len(alternates_in(second)) == 4
+    second = run_published(monkeypatch, input_dir, output_dir, published_path)
+    assert len(fallbacks_in(second)) == 6
 
     # --lang only clears that language
     counter = CopyCounter(monkeypatch)
     third = run_prepare(monkeypatch, input_dir, output_dir, "--packages_only", "--clear_alternate_md5", "--lang", "fr")
-    assert set(alternates_in(third)) == {("en", "pos", "ewt_charlm"), ("en", "default.zip", None)}
+    assert {key[0] for key in fallbacks_in(third)} == {"en"}
 
     capsys.readouterr()
     fourth = run_prepare(monkeypatch, input_dir, output_dir, "--packages_only", "--clear_alternate_md5")
-    assert "Removed 2 alternate md5(s)" in capsys.readouterr().out
-    assert alternates_in(fourth) == {}
+    assert "Removed 3 fallback field(s)" in capsys.readouterr().out
+    assert fallbacks_in(fourth) == {}
     assert counter.copied == []
-    # everything other than the alternates is unchanged
+    # the versions stay, and everything other than the fallbacks is unchanged
+    assert versions_of(fourth) == {"en": RV + ".1", "fr": RV + ".1", "multilingual": RV}
     prepare_resources.clear_alternate_md5s(second)
     assert fourth == second
 
-    # and the next build doesn't bring them back
-    fifth = run_prepare(monkeypatch, input_dir, output_dir)
-    assert fifth == fourth
-
-def test_clear_alternate_md5_with_build(monkeypatch, fake_config, input_dir, output_dir):
-    first = run_prepare(monkeypatch, input_dir, output_dir)
-    write_model(input_dir, "pos", "en_ewt_charlm_tagger.pt", b"retrained en pos model")
-    second = run_prepare(monkeypatch, input_dir, output_dir, "--clear_alternate_md5")
-    assert alternates_in(second) == {}
-    assert second["en"]["pos"]["ewt_charlm"]["md5"] != first["en"]["pos"]["ewt_charlm"]["md5"]
-
-def test_check_only_keeps_alternates(monkeypatch, fake_config, input_dir, output_dir):
+def test_clear_fallbacks_with_build(monkeypatch, fake_config, input_dir, output_dir, published_path):
     run_prepare(monkeypatch, input_dir, output_dir)
+    publish(output_dir, published_path)
     write_model(input_dir, "pos", "en_ewt_charlm_tagger.pt", b"retrained en pos model")
+    resources = run_published(monkeypatch, input_dir, output_dir, published_path, "--clear_alternate_md5")
+    assert resources["en"]["model_version"] == RV + ".1"
+    assert fallbacks_in(resources) == {}
+
+def test_check_only_keeps_fallbacks(monkeypatch, fake_config, input_dir, output_dir, published_path):
     run_prepare(monkeypatch, input_dir, output_dir)
+    publish(output_dir, published_path)
+    write_model(input_dir, "pos", "en_ewt_charlm_tagger.pt", b"retrained en pos model")
+    run_published(monkeypatch, input_dir, output_dir, published_path)
     before = (output_dir / "resources.json").read_text()
     monkeypatch.setattr(sys, "argv", ["prepare_resources", "--input_dir", str(input_dir), "--output_dir", str(output_dir), "--packages_only", "--clear_alternate_md5", "--check_only"])
     prepare_resources.main()
     assert (output_dir / "resources.json").read_text() == before
+
+def test_error_published_wrong_version(monkeypatch, fake_config, input_dir, output_dir, published_path, capsys):
+    run_prepare(monkeypatch, input_dir, output_dir)
+    resources = read_resources(output_dir)
+    resources["fr"]["model_version"] = "1.2.3.4"
+    published_path.parent.mkdir(parents=True)
+    published_path.write_text(json.dumps(resources))
+    write_model(input_dir, "pos", "en_ewt_charlm_tagger.pt", b"retrained en pos model")
+    counter = CopyCounter(monkeypatch)
+    assert_fails_with(monkeypatch, capsys, input_dir, output_dir,
+                      ["The published resources have model_version 1.2.3.4 for fr, which is not a version of %s" % RV],
+                      "--published_resources", str(published_path))
+    assert counter.copied == []
+
+def test_error_published_missing(monkeypatch, fake_config, input_dir, output_dir, published_path, capsys):
+    assert_fails_with(monkeypatch, capsys, input_dir, output_dir,
+                      ["Published resources file %s does not exist" % published_path],
+                      "--published_resources", str(published_path))
+    assert not output_dir.exists()
+
+class FakeResponse:
+    def __init__(self, status_code, body=None):
+        self.status_code = status_code
+        self.body = body
+    def json(self):
+        return self.body
+
+def test_published_url(monkeypatch, fake_config, input_dir, output_dir, capsys):
+    """
+    The published resources can be a URL.  404 means nothing is published, any other failure is an error
+    """
+    urls = []
+    responses = []
+    def fake_get(url, timeout=None):
+        urls.append(url)
+        return responses.pop(0)
+    monkeypatch.setattr(prepare_resources.requests, "get", fake_get)
+    url = "https://example.com/resources_%s.json" % RV
+
+    responses.append(FakeResponse(404))
+    first = run_prepare(monkeypatch, input_dir, output_dir, "--published_resources", url)
+    assert urls == [url]
+    assert "Nothing published at %s" % url in capsys.readouterr().out
+    assert versions_of(first) == {"en": RV, "fr": RV, "multilingual": RV}
+
+    write_model(input_dir, "pos", "en_ewt_charlm_tagger.pt", b"retrained en pos model")
+    responses.append(FakeResponse(200, first))
+    second = run_prepare(monkeypatch, input_dir, output_dir, "--published_resources", url)
+    assert second["en"]["model_version"] == RV + ".1"
+
+    responses.append(FakeResponse(503))
+    counter = CopyCounter(monkeypatch)
+    assert_fails_with(monkeypatch, capsys, input_dir, output_dir,
+                      ["Could not read the published resources from %s: HTTP status 503" % url],
+                      "--published_resources", url)
+    assert counter.copied == []
+
+def test_default_published_resources():
+    url = prepare_resources.default_published_resources("1.16.0")
+    assert url == "https://raw.githubusercontent.com/stanfordnlp/stanza-resources/main/resources_1.16.0.json"
+
 
 def test_uses_lemma_classifier():
     datasets = {"en_ewt": None, "fr_gsd": None}
