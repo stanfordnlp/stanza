@@ -440,3 +440,125 @@ def test_download_default_wrong_md5(tmp_path):
     with patch("stanza.resources.common.download_file", side_effect=fake_download_file):
         with pytest.raises(ValueError):
             common.download("en", model_dir=str(model_dir), download_json=False, verbose=False)
+
+
+def _write_versioned_resources(model_dir, en):
+    """
+    Write a resources.json with the given English entry and a url template which shows the version
+    """
+    en = dict(en, lang_name="English")
+    resources = {"en": en, "url": "https://example.com/stanza-{lang}/v{resources_version}/{filename}"}
+    with open(os.path.join(model_dir, "resources.json"), "w", encoding="utf-8") as fout:
+        json.dump(resources, fout)
+
+class _FakeHub:
+    """
+    Serves files by url, with a 404 for any url it doesn't have, and records each url requested
+    """
+    def __init__(self, files):
+        self.files = files
+        self.requested = []
+
+    def __call__(self, url, path, proxies, raise_for_status=False):
+        self.requested.append(url)
+        if url not in self.files:
+            raise requests.HTTPError("404 Client Error: Not Found for url: %s" % url)
+        with open(path, "wb") as fout:
+            fout.write(self.files[url])
+        return 200
+
+def test_download_default_model_version(tmp_path):
+    """
+    default.zip comes from the language's model_version, not the resources version
+    """
+    new_zip = _zip_bytes(tmp_path, "new.zip", b"new model")
+    model_dir = tmp_path / "models"
+    model_dir.mkdir()
+    _write_versioned_resources(str(model_dir), {"default_md5": hashlib.md5(new_zip).hexdigest(), "model_version": "1.16.0.2"})
+
+    hub = _FakeHub({"https://example.com/stanza-en/v1.16.0.2/default.zip": new_zip})
+    with patch("stanza.resources.common.download_file", side_effect=hub):
+        common.download("en", model_dir=str(model_dir), download_json=False, verbose=False, resources_version="1.16.0")
+    assert hub.requested == ["https://example.com/stanza-en/v1.16.0.2/default.zip"]
+    with open(model_dir / "en" / "pos" / "ewt.pt", "rb") as fin:
+        assert fin.read() == b"new model"
+
+def test_download_default_no_model_version(tmp_path):
+    """
+    A resources.json without model_version uses the resources version, as before model versions existed
+    """
+    new_zip = _zip_bytes(tmp_path, "new.zip", b"new model")
+    model_dir = tmp_path / "models"
+    model_dir.mkdir()
+    _write_versioned_resources(str(model_dir), {"default_md5": hashlib.md5(new_zip).hexdigest()})
+
+    hub = _FakeHub({"https://example.com/stanza-en/v1.15.0/default.zip": new_zip})
+    with patch("stanza.resources.common.download_file", side_effect=hub):
+        common.download("en", model_dir=str(model_dir), download_json=False, verbose=False, resources_version="1.15.0")
+    assert hub.requested == ["https://example.com/stanza-en/v1.15.0/default.zip"]
+
+def test_download_default_falls_back(tmp_path):
+    """
+    If the new model_version isn't tagged yet, default.zip comes from alternate_model_version
+    """
+    old_zip = _zip_bytes(tmp_path, "old.zip", b"old model")
+    new_zip = _zip_bytes(tmp_path, "new.zip", b"new model")
+    model_dir = tmp_path / "models"
+    model_dir.mkdir()
+    _write_versioned_resources(str(model_dir), {"default_md5": hashlib.md5(new_zip).hexdigest(),
+                                                "alternate_default_md5": hashlib.md5(old_zip).hexdigest(),
+                                                "model_version": "1.16.0.2",
+                                                "alternate_model_version": "1.16.0.1"})
+
+    hub = _FakeHub({"https://example.com/stanza-en/v1.16.0.1/default.zip": old_zip})
+    with patch("stanza.resources.common.download_file", side_effect=hub):
+        common.download("en", model_dir=str(model_dir), download_json=False, verbose=False, resources_version="1.16.0")
+    assert hub.requested == ["https://example.com/stanza-en/v1.16.0.2/default.zip",
+                             "https://example.com/stanza-en/v1.16.0.1/default.zip"]
+    with open(model_dir / "en" / "pos" / "ewt.pt", "rb") as fin:
+        assert fin.read() == b"old model"
+
+def test_download_default_no_fallback(tmp_path):
+    """
+    Without alternate_model_version, a missing model_version is an error
+    """
+    new_zip = _zip_bytes(tmp_path, "new.zip", b"new model")
+    model_dir = tmp_path / "models"
+    model_dir.mkdir()
+    _write_versioned_resources(str(model_dir), {"default_md5": hashlib.md5(new_zip).hexdigest(), "model_version": "1.16.0.2"})
+
+    hub = _FakeHub({})
+    with patch("stanza.resources.common.download_file", side_effect=hub):
+        with pytest.raises(requests.HTTPError):
+            common.download("en", model_dir=str(model_dir), download_json=False, verbose=False, resources_version="1.16.0")
+    assert hub.requested == ["https://example.com/stanza-en/v1.16.0.2/default.zip"]
+
+def test_download_models_falls_back(tmp_path):
+    """
+    Individual models fall back the same way, accepting the alternate md5 of a changed model
+    """
+    old_pos, new_pos = b"old pos model", b"new pos model"
+    pretrain = b"unchanged pretrain"
+    resources = {
+        "en": {"model_version": "1.16.0.2", "alternate_model_version": "1.16.0.1",
+               "pos": {"ewt_charlm": {"md5": hashlib.md5(new_pos).hexdigest(),
+                                      "alternate_md5": hashlib.md5(old_pos).hexdigest()}},
+               "pretrain": {"conll17": {"md5": hashlib.md5(pretrain).hexdigest()}}},
+        "url": "https://example.com/stanza-{lang}/v{resources_version}/{filename}",
+    }
+    hub = _FakeHub({"https://example.com/stanza-en/v1.16.0.1/pos/ewt_charlm.pt": old_pos,
+                    "https://example.com/stanza-en/v1.16.0.1/pretrain/conll17.pt": pretrain})
+    with patch("stanza.resources.common.download_file", side_effect=hub):
+        common.download_models([["pos", "ewt_charlm"], ["pretrain", "conll17"]], resources, "en",
+                               model_dir=str(tmp_path), resources_version="1.16.0", log_info=False)
+    assert hub.requested == ["https://example.com/stanza-en/v1.16.0.2/pos/ewt_charlm.pt",
+                             "https://example.com/stanza-en/v1.16.0.1/pos/ewt_charlm.pt",
+                             "https://example.com/stanza-en/v1.16.0.2/pretrain/conll17.pt",
+                             "https://example.com/stanza-en/v1.16.0.1/pretrain/conll17.pt"]
+    with open(tmp_path / "en" / "pos" / "ewt_charlm.pt", "rb") as fin:
+        assert fin.read() == old_pos
+
+def test_download_models_unknown_model(tmp_path):
+    resources = {"en": {"model_version": "1.16.0", "pos": {}}, "url": "https://example.com/{lang}/v{resources_version}/{filename}"}
+    with pytest.raises(ValueError, match="Cannot find the following processor and model name combination: pos, ewt_charlm"):
+        common.download_models([["pos", "ewt_charlm"]], resources, "en", model_dir=str(tmp_path), log_info=False)
