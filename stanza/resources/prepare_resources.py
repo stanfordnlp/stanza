@@ -36,20 +36,34 @@ were deleted from the input directory, are listed.  Those are not
 deleted automatically.  --check_only reports both without changing
 anything.
 
-When the output directory already has a resources.json, any model
-whose md5 changes keeps its previous md5 as alternate_md5, and any
-default.zip whose md5 changes keeps its previous md5 as
-alternate_default_md5.  The download code accepts either md5, so
-users downloading in the window between writing resources.json and
-uploading the new files to HuggingFace don't get an md5 error.  An
-entry whose md5 doesn't change keeps any alternate it already had, as
-its new version may not have been uploaded yet.  Once the uploads are
-done, clear the alternates with
+Each language gets a model_version, which is also the tag of its
+files on HuggingFace (v1.16.0, v1.16.0.1, ...).  The versions are
+assigned by comparing with the published resources.json, the one
+users currently download, given by --published_resources:
+
+  - a language which isn't published yet, or was published before model
+    versions existed, gets the release version, 1.16.0
+  - a language whose files all match the published md5s keeps its published version
+  - a language with any file added, removed or changed gets the next
+    version, such as 1.16.0.1 after 1.16.0.  The published version is
+    kept as alternate_model_version, and the published md5 of each
+    changed file as alternate_md5 (alternate_default_md5 for default.zip)
+
+Rebuilding before publishing doesn't bump the version again, since
+the comparison is always with what is published.  The download code
+uses the alternates as a fallback if the new version's tag doesn't
+exist yet, but the order to publish an update is still:
+
+  1. upload the files of each language listed in model_versions_to_tag.tsv
+  2. tag each upload with its new version
+  3. publish resources.json
+
+The fallbacks can be removed once the tags exist with
 
 python3 -m stanza.resources.prepare_resources --output_dir ... --packages_only --clear_alternate_md5
 
 --clear_alternate_md5 can also be used with a regular build, in which
-case no alternates are recorded and any existing ones are removed.
+case no fallbacks are recorded and any existing ones are removed.
 With --lang, only those languages are cleared.
 """
 
@@ -67,9 +81,11 @@ import time
 import traceback
 import zipfile
 
+import requests
+
 from stanza import __resources_version__
 from stanza.models.common.constant import lcode2lang, two_to_three_letters, three_to_two_letters, extra_lcode_to_lang
-from stanza.resources.common import _is_within_directory
+from stanza.resources.common import STANZA_RESOURCES_GITHUB, _is_within_directory
 from stanza.resources.default_packages import PACKAGES, TRANSFORMERS, TRANSFORMER_NICKNAMES
 from stanza.resources.default_packages import *
 from stanza.utils.datasets.prepare_lemma_classifier import DATASET_MAPPING as LEMMA_CLASSIFIER_DATASETS
@@ -87,10 +103,14 @@ def parse_args():
     parser.add_argument('--num_workers', type=int, default=8, help='Number of threads to use when copying, hashing, and zipping models')
     parser.add_argument('--force', action='store_true', default=False, help='Copy every model and rebuild every default.zip, even if the cache says the output is up to date')
     parser.add_argument('--check_only', action='store_true', default=False, help='Only check for problems in the models and default_packages.  Nothing is written')
-    parser.add_argument('--clear_alternate_md5', action='store_true', default=False, help='Remove the alternate md5s kept from previous versions of updated models, and record no new ones.  Use with --packages_only to clear them without rebuilding anything')
+    parser.add_argument('--clear_alternate_md5', action='store_true', default=False, help='Remove the fallbacks to the previous model version (alternate_model_version and the alternate md5s), and record no new ones.  Use with --packages_only to clear them without rebuilding anything')
+    parser.add_argument('--resources_version', type=str, default=__resources_version__, help='The release these models belong to.  Each language gets model_version %(default)s, or %(default)s.N after N updates')
+    parser.add_argument('--published_resources', type=str, default=None, help='The resources.json users currently download: a path, a URL, or "none" before the first release.  Model versions are assigned by comparing with it.  Defaults to the stanza-resources main branch.  A local checkout of stanza-resources is more reliable, since GitHub may serve a cached copy for a few minutes after a push')
     args = parser.parse_args()
     args.input_dir = os.path.abspath(args.input_dir)
     args.output_dir = os.path.abspath(args.output_dir)
+    if args.published_resources is None:
+        args.published_resources = default_published_resources(args.resources_version)
     if args.lang is not None:
         args.lang = ",".join(args.lang.strip().split())
     return args
@@ -1230,102 +1250,238 @@ def report_unexpected_models(model_files, resources, output_dir):
 ALTERNATE_MD5 = 'alternate_md5'
 DEFAULT_MD5 = 'default_md5'
 ALTERNATE_DEFAULT_MD5 = 'alternate_default_md5'
+MODEL_VERSION = 'model_version'
+ALTERNATE_MODEL_VERSION = 'alternate_model_version'
 
-def load_previous_resources(output_dir):
+# written to the output directory: one line per language whose model_version needs a tag on HuggingFace
+TAGS_FILE = 'model_versions_to_tag.tsv'
+
+def default_published_resources(resources_version):
     """
-    The resources.json already in the output directory, or None if there isn't a usable one
+    The resources.json users download for this version, on the stanza-resources main branch
     """
-    if not os.path.exists(os.path.join(output_dir, 'resources.json')):
+    return "%smain/resources_%s.json" % (STANZA_RESOURCES_GITHUB, resources_version)
+
+
+def load_published_resources(source, errors):
+    """
+    The resources.json users are currently downloading, or None if nothing is published yet
+
+    source is a path, an http(s) URL, or "none".  A URL which returns
+    404 means nothing is published yet.  Any other failure is added to
+    errors, since guessing would assign the wrong model versions.
+    """
+    if source.lower() == "none":
+        print("No published resources given, so every language gets the release version")
         return None
-    try:
-        return load_resources(output_dir)
-    except (OSError, ValueError) as e:
-        print("WARNING: could not read the existing resources.json, so no alternate md5s will be recorded: %s" % e)
-        return None
+    if source.startswith("http://") or source.startswith("https://"):
+        try:
+            response = requests.get(source, timeout=60)
+        except requests.RequestException as e:
+            errors.append("Could not read the published resources from %s: %s" % (source, e))
+            return None
+        if response.status_code == 404:
+            print("Nothing published at %s yet, so every language gets the release version" % source)
+            return None
+        if response.status_code != 200:
+            errors.append("Could not read the published resources from %s: HTTP status %d" % (source, response.status_code))
+            return None
+        try:
+            published = response.json()
+        except ValueError as e:
+            errors.append("The published resources at %s are not valid json: %s" % (source, e))
+            return None
+    else:
+        if not os.path.exists(source):
+            errors.append("Published resources file %s does not exist.  Use --published_resources none if nothing has been published yet" % source)
+            return None
+        try:
+            with open(source) as fin:
+                published = json.load(fin)
+        except (OSError, ValueError) as e:
+            errors.append("Could not read the published resources from %s: %s" % (source, e))
+            return None
+    print("Comparing with the published resources from %s" % source)
+    return published
 
 
-def carry_alternate(entry, old_entry, md5_key, alternate_key):
+def is_model_version_of(model_version, resources_version):
     """
-    Set entry[alternate_key] based on the previous version of the entry
-
-    If the md5 changed, the previous md5 becomes the alternate.  If the
-    md5 is unchanged, any alternate the previous version had is kept, as
-    the new version of the file may not have been uploaded yet.
-
-    Returns True if the md5 changed and a new alternate was recorded
+    Whether model_version is resources_version itself or resources_version.N for some N > 0
     """
-    entry.pop(alternate_key, None)
-    if not isinstance(old_entry, dict) or old_entry.get(md5_key) is None:
-        return False
-    if old_entry[md5_key] != entry[md5_key]:
-        entry[alternate_key] = old_entry[md5_key]
+    if model_version == resources_version:
         return True
-    if alternate_key in old_entry:
-        entry[alternate_key] = old_entry[alternate_key]
-    return False
+    prefix = resources_version + "."
+    if not model_version.startswith(prefix):
+        return False
+    update = model_version[len(prefix):]
+    return update.isdigit() and int(update) > 0
 
 
-def previous_model_entry(previous, lang, processor, package):
-    lang_resources = previous.get(lang)
-    if not isinstance(lang_resources, dict):
-        return None
-    return lang_resources.get(processor, {}).get(package)
-
-
-def record_model_alternates(resources, previous, copies):
+def next_model_version(model_version, resources_version):
     """
-    Add alternate_md5 to each copied model whose md5 differs from the previous resources.json
+    1.16.0 -> 1.16.0.1, 1.16.0.1 -> 1.16.0.2, and so on
     """
-    if previous is None:
-        return
-    changed = []
-    for _, _, lang, processor, package in copies:
-        entry = resources[lang][processor][package]
-        old_entry = previous_model_entry(previous, lang, processor, package)
-        if carry_alternate(entry, old_entry, 'md5', ALTERNATE_MD5):
-            changed.append("%s %s %s" % (lang, processor, package))
-    if changed:
-        print("%d model(s) changed since the previous resources.json.  Their previous md5 is kept as %s:" % (len(changed), ALTERNATE_MD5))
-        for model in changed:
-            print("  " + model)
+    if model_version == resources_version:
+        return resources_version + ".1"
+    return "%s.%d" % (resources_version, int(model_version[len(resources_version)+1:]) + 1)
 
 
-def carry_previous_default_md5(resources, previous, zip_plans):
+def published_languages(published):
     """
-    Copy the previous default_md5 (and any alternate) into resources before the zips are rebuilt
+    lang -> resources for each actual language (not an alias, not url) in the published resources
+    """
+    if published is None:
+        return {}
+    return {lang: lang_resources for lang, lang_resources in published.items()
+            if isinstance(lang_resources, dict) and 'alias' not in lang_resources}
 
-    This way, if the run is interrupted while zipping, the preliminary
-    resources.json still has the md5 of each existing default.zip, and
-    the next run can still record it as the alternate.
+
+def check_published_versions(published, resources_version, errors):
+    for lang, lang_resources in published_languages(published).items():
+        model_version = lang_resources.get(MODEL_VERSION)
+        if model_version is not None and not is_model_version_of(model_version, resources_version):
+            errors.append("The published resources have %s %s for %s, which is not a version of %s" % (MODEL_VERSION, model_version, lang, resources_version))
+
+
+def language_files(lang_resources):
     """
-    if previous is None:
-        return
-    for lang, _, _ in zip_plans:
-        old_lang = previous.get(lang)
-        if not isinstance(old_lang, dict) or DEFAULT_MD5 not in old_lang:
+    The md5 of each file a language has on HuggingFace, keyed by (processor, package), with default.zip as ('default.zip', None)
+    """
+    files = {}
+    if lang_resources.get(DEFAULT_MD5) is not None:
+        files[('default.zip', None)] = lang_resources[DEFAULT_MD5]
+    for processor in PROCESSORS:
+        for package, entry in lang_resources.get(processor, {}).items():
+            files[(processor, package)] = entry.get('md5')
+    return files
+
+
+def remove_fallbacks(lang_resources):
+    """
+    Remove the alternate model version and alternate md5s from one language
+
+    Returns the number of fields removed
+    """
+    removed = 0
+    for key in (ALTERNATE_MODEL_VERSION, ALTERNATE_DEFAULT_MD5):
+        if lang_resources.pop(key, None) is not None:
+            removed += 1
+    for processor in PROCESSORS:
+        for entry in lang_resources.get(processor, {}).values():
+            if entry.pop(ALTERNATE_MD5, None) is not None:
+                removed += 1
+    return removed
+
+
+def assign_model_versions(resources, published, langs, resources_version, keep_fallbacks=True):
+    """
+    Set model_version for each language in langs by comparing its files with the published resources
+
+    - not published, or published without a model_version: the release
+      version, such as 1.16.0.  A resources.json written before model
+      versions existed has no tags on HuggingFace to fall back to
+    - the same files as published: the published model_version, and its fallbacks
+    - any file added, removed or changed: the next version, such as
+      1.16.0.1, with the published version as alternate_model_version
+      and the published md5 of each changed file as its alternate
+
+    The fallbacks let the download code use the published version if
+    the new version's tag doesn't exist on HuggingFace yet.
+
+    Returns a list of (lang, old version, new version, number of files changed) for the languages which got a new version
+    """
+    published = published_languages(published)
+    updated = []
+    for lang in sorted(langs):
+        lang_resources = resources[lang]
+        remove_fallbacks(lang_resources)
+        if MODEL_VERSION not in published.get(lang, {}):
+            lang_resources[MODEL_VERSION] = resources_version
             continue
-        resources[lang][DEFAULT_MD5] = old_lang[DEFAULT_MD5]
-        if ALTERNATE_DEFAULT_MD5 in old_lang:
-            resources[lang][ALTERNATE_DEFAULT_MD5] = old_lang[ALTERNATE_DEFAULT_MD5]
+
+        published_lang = published[lang]
+        published_version = published_lang[MODEL_VERSION]
+        new_files = language_files(lang_resources)
+        old_files = language_files(published_lang)
+        if new_files == old_files:
+            lang_resources[MODEL_VERSION] = published_version
+            if keep_fallbacks:
+                if ALTERNATE_MODEL_VERSION in published_lang:
+                    lang_resources[ALTERNATE_MODEL_VERSION] = published_lang[ALTERNATE_MODEL_VERSION]
+                if ALTERNATE_DEFAULT_MD5 in published_lang:
+                    lang_resources[ALTERNATE_DEFAULT_MD5] = published_lang[ALTERNATE_DEFAULT_MD5]
+                for processor in PROCESSORS:
+                    for package, entry in lang_resources.get(processor, {}).items():
+                        published_entry = published_lang[processor][package]
+                        if ALTERNATE_MD5 in published_entry:
+                            entry[ALTERNATE_MD5] = published_entry[ALTERNATE_MD5]
+            continue
+
+        lang_resources[MODEL_VERSION] = next_model_version(published_version, resources_version)
+        num_changed = sum(1 for key in set(new_files) | set(old_files) if new_files.get(key) != old_files.get(key))
+        updated.append((lang, published_version, lang_resources[MODEL_VERSION], num_changed))
+        if not keep_fallbacks:
+            continue
+        lang_resources[ALTERNATE_MODEL_VERSION] = published_version
+        for (processor, package), md5 in new_files.items():
+            old_md5 = old_files.get((processor, package))
+            if old_md5 is None or old_md5 == md5:
+                continue
+            if processor == 'default.zip':
+                lang_resources[ALTERNATE_DEFAULT_MD5] = old_md5
+            else:
+                lang_resources[processor][package][ALTERNATE_MD5] = old_md5
+
+    if updated:
+        print("%d language(s) get a new model version:" % len(updated))
+        for lang, old_version, new_version, num_changed in updated:
+            print("  %s: %s -> %s  (%d file(s) added, removed or changed)" % (lang, old_version, new_version, num_changed))
+    return updated
 
 
-def record_zip_alternates(resources, previous, zip_plans):
+def versions_to_tag(resources, published):
     """
-    Add alternate_default_md5 to each language whose default.zip md5 differs from the previous resources.json
+    (lang, model_version) for each language whose model_version is not the published one
+
+    These need a tag on HuggingFace before the resources are published.
+    Every language is checked, not just the ones built in this run,
+    so a --lang run doesn't forget an earlier unpublished update.
     """
-    if previous is None:
+    published = published_languages(published)
+    to_tag = []
+    for lang, lang_resources in sorted(resources.items()):
+        if not isinstance(lang_resources, dict) or MODEL_VERSION not in lang_resources:
+            continue
+        if lang_resources[MODEL_VERSION] != published.get(lang, {}).get(MODEL_VERSION):
+            to_tag.append((lang, lang_resources[MODEL_VERSION]))
+    return to_tag
+
+
+def write_tags_file(to_tag, output_dir):
+    """
+    Write the tags needed to output_dir/TAGS_FILE and describe them
+    """
+    path = os.path.join(output_dir, TAGS_FILE)
+    with open(path, 'w') as fout:
+        for lang, model_version in to_tag:
+            fout.write("%s\tv%s\n" % (lang, model_version))
+    print()
+    if not to_tag:
+        print("Every model version is already published.  Nothing new to tag")
         return
-    changed = []
-    for lang, _, _ in zip_plans:
-        if carry_alternate(resources[lang], previous.get(lang), DEFAULT_MD5, ALTERNATE_DEFAULT_MD5):
-            changed.append(lang)
-    if changed:
-        print("%d default.zip file(s) changed since the previous resources.json.  Their previous md5 is kept as %s: %s" % (len(changed), ALTERNATE_DEFAULT_MD5, " ".join(changed)))
+    print("%d language(s) need a new tag on HuggingFace, listed in %s:" % (len(to_tag), path))
+    for lang, model_version in to_tag:
+        print("  %s v%s" % (lang, model_version))
+    print("For each one, upload the files, then tag that commit, such as")
+    lang, model_version = to_tag[0]
+    print("  huggingface_hub.HfApi().create_tag('stanfordnlp/stanza-%s', tag='v%s')" % (lang, model_version))
+    print("Publish resources.json only after the tags exist")
 
 
 def clear_alternate_md5s(resources, langs=None):
     """
-    Remove all alternate md5s from resources, or only from the given languages
+    Remove all the fallbacks (alternate model versions and md5s) from resources, or only from the given languages
 
     Returns the number removed
     """
@@ -1335,12 +1491,7 @@ def clear_alternate_md5s(resources, langs=None):
             continue
         if not isinstance(lang_resources, dict) or 'alias' in lang_resources:
             continue
-        if lang_resources.pop(ALTERNATE_DEFAULT_MD5, None) is not None:
-            removed += 1
-        for processor in PROCESSORS:
-            for entry in lang_resources.get(processor, {}).values():
-                if entry.pop(ALTERNATE_MD5, None) is not None:
-                    removed += 1
+        removed += remove_fallbacks(lang_resources)
     return removed
 
 
@@ -1365,8 +1516,8 @@ def report_alternate_md5s(resources, output_dir):
     if num_models == 0 and num_zips == 0:
         return
     print()
-    print("resources.json has alternate md5s for %d model(s) and %d default.zip file(s)." % (num_models, num_zips))
-    print("Once the new files are uploaded to HuggingFace, clear them with")
+    print("resources.json has fallbacks to the previous model version for %d model(s) and %d default.zip file(s)." % (num_models, num_zips))
+    print("They are only needed until the new versions are tagged on HuggingFace.  To remove them, use")
     print("  python3 -m stanza.resources.prepare_resources --output_dir %s --packages_only --clear_alternate_md5" % output_dir)
 
 
@@ -1392,10 +1543,11 @@ def main():
     if args.packages_only:
         resources = load_resources(args.output_dir)
         copies = []
-        previous = None
+        published = None
     else:
-        # read before anything is written, so that changed md5s can be kept as alternates
-        previous = None if args.clear_alternate_md5 else load_previous_resources(args.output_dir)
+        # the model versions are worked out against what users currently download
+        published = load_published_resources(args.published_resources, errors)
+        check_published_versions(published, args.resources_version, errors)
         resources, copies = scan_input_dirs(args, errors)
         check_dependencies(resources, copies, errors)
     build_packages(resources, args, errors)
@@ -1410,7 +1562,7 @@ def main():
         if not args.check_only:
             if args.clear_alternate_md5:
                 removed = clear_alternate_md5s(resources, selected_langs(args))
-                print("Removed %d alternate md5(s)" % removed)
+                print("Removed %d fallback field(s)" % removed)
             write_resources(resources, args.output_dir)
             print("Wrote packages to resources.json")
             report_alternate_md5s(resources, args.output_dir)
@@ -1428,18 +1580,17 @@ def main():
     remove_partial_files(partial_files, args.output_dir)
     cache = OutputCache(args.output_dir, use_existing=not args.force)
     copy_models(resources, copies, cache, args.num_workers)
-    record_model_alternates(resources, previous, copies)
-    carry_previous_default_md5(resources, previous, zip_plans)
     print("Copied models.  Writing preliminary resources.json  (%.1fs elapsed)" % (time.time() - start))
     write_resources(resources, args.output_dir)
 
     build_default_zips(resources, zip_plans, cache, args.num_workers)
-    record_zip_alternates(resources, previous, zip_plans)
     print("Built default zips  (%.1fs elapsed)" % (time.time() - start))
 
+    built_langs = {lang for _, _, lang, _, _ in copies}
+    assign_model_versions(resources, published, built_langs, args.resources_version, keep_fallbacks=not args.clear_alternate_md5)
     if args.clear_alternate_md5:
         # with --lang, the other languages come from the existing resources.json
-        # and may still have alternates of their own
+        # and may still have fallbacks of their own
         clear_alternate_md5s(resources, selected_langs(args))
     resources = process_lcode(resources)
     resources = process_misc(resources)
@@ -1448,6 +1599,7 @@ def main():
 
     report_unexpected_models(existing_models, resources, args.output_dir)
     report_alternate_md5s(resources, args.output_dir)
+    write_tags_file(versions_to_tag(resources, published), args.output_dir)
 
 
 if __name__ == '__main__':
