@@ -700,6 +700,47 @@ def expand_model_url(resources, model_url):
     """
     return resources['url'] if model_url.lower() == 'default' else model_url
 
+def request_versioned_file(url, resources, lang, resources_version, filename, path, proxies=None, md5=None, alternate_md5=None, log_info=True):
+    """
+    Download one file of a language from that language's model_version
+
+    Each language in resources.json has a model_version, which is the
+    tag of its files on HuggingFace: v1.16.0 at the release, then
+    v1.16.0.1, v1.16.0.2, ... as the language's models are updated.
+    A resources.json without model_version uses resources_version for
+    every language.
+
+    If the download fails and the language has an alternate_model_version,
+    the file is downloaded from that version instead, accepting either
+    md5.  That covers a resources.json which was published before the
+    new version was tagged on HuggingFace.
+    """
+    lang_resources = resources.get(lang, {})
+    model_version = lang_resources.get('model_version', resources_version)
+    try:
+        request_file(
+            url.format(resources_version=model_version, lang=lang, filename=filename),
+            path,
+            proxies,
+            md5=md5,
+            log_info=log_info,
+            alternate_md5=alternate_md5,
+        )
+    except Exception as e:
+        fallback_version = lang_resources.get('alternate_model_version', None)
+        if fallback_version is None or fallback_version == model_version:
+            raise
+        logger.warning("Could not download %s for %s from version %s: %s  Trying the previous version, %s",
+                       filename, lang, model_version, e, fallback_version)
+        request_file(
+            url.format(resources_version=fallback_version, lang=lang, filename=filename),
+            path,
+            proxies,
+            md5=md5,
+            log_info=log_info,
+            alternate_md5=alternate_md5,
+        )
+
 def download_models(download_list,
                     resources,
                     lang,
@@ -732,19 +773,25 @@ def download_models(download_list,
     # Download packages
     for key, value in download_list:
         try:
-            request_file(
-                url.format(resources_version=resources_version, lang=lang, filename=f"{key}/{value}.pt"),
-                os.path.join(model_dir, lang, key, f'{value}.pt'),
-                proxies,
-                md5=resources[lang][key][value]['md5'],
-                log_info=log_info,
-                alternate_md5=resources[lang][key][value].get('alternate_md5', None)
-            )
+            model_entry = resources[lang][key][value]
+            md5 = model_entry['md5']
         except KeyError as e:
             raise ValueError(
                 f'Cannot find the following processor and model name combination: '
                 f'{key}, {value}. Please check if you have provided the correct model name.'
             ) from e
+        request_versioned_file(
+            url,
+            resources,
+            lang,
+            resources_version,
+            f"{key}/{value}.pt",
+            os.path.join(model_dir, lang, key, f'{value}.pt'),
+            proxies,
+            md5=md5,
+            alternate_md5=model_entry.get('alternate_md5', None),
+            log_info=log_info,
+        )
 
 # main download function
 def download(
@@ -797,12 +844,16 @@ def download(
             # https://huggingface.co/stanfordnlp/stanza-af/resolve/v1.3.0/models/default.zip
             # so we hopefully start from
             # https://huggingface.co/stanfordnlp/stanza-{lang}/resolve/v{resources_version}/models/{filename}
+            # where the version filled in is the language's model_version
             #
-            # alternate_default_md5 is the md5 of the previous default.zip,
-            # which is still accepted in case resources.json was updated
-            # before the new default.zip was uploaded
-            request_file(
-                url.format(resources_version=resources_version, lang=lang, filename="default.zip"),
+            # alternate_default_md5 is the md5 of the default.zip in the
+            # alternate_model_version, used if the model_version can't be downloaded
+            request_versioned_file(
+                url,
+                resources,
+                lang,
+                resources_version,
+                "default.zip",
                 os.path.join(model_dir, lang, f'default.zip'),
                 proxies,
                 md5=resources[lang]['default_md5'],
