@@ -657,6 +657,9 @@ def decode_predictions(vocab, mwt_dict, orig_text, all_raw, all_preds, no_ssplit
                     for part in SPACE_SPLIT_RE.split(current_tok):
                         if len(part) == 0: continue
                         if skip_newline:
+                            # raw never has consecutive spaces (see filter_consecutive_whitespaces in data.py),
+                            # so part has at most one leading space.  Several would make this pattern
+                            # backtrack exponentially: ' \s* \s* \s*x'
                             part_pattern = re.compile(r'\s*'.join(re.escape(c) for c in part))
                             match = part_pattern.search(text, char_offset)
                             st0 = match.start(0) - char_offset
