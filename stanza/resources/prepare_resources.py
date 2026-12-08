@@ -554,24 +554,44 @@ def scan_input_dirs(args, errors):
             resources[lang] = {}
 
     copies = []
+    # output path -> the input file which goes there
+    # two inputs with the same output would overwrite each other's copy
+    output_sources = {}
     for model_dir in sorted(os.listdir(args.input_dir)):
         dir_path = os.path.join(args.input_dir, model_dir)
         if not os.path.isdir(dir_path):
             continue
+        if model_dir not in processor_to_ending:
+            errors.append("%s: directory is not named after a processor.  Expected one of %s" % (model_dir, ", ".join(PROCESSORS)))
+            continue
         for model in sorted(os.listdir(dir_path)):
             if not model.endswith('.pt'): continue
+            model_path = "%s/%s" % (model_dir, model)
             try:
                 lang, package, processor = split_model_name(model)
             except (AssertionError, ValueError) as e:
-                errors.append("%s/%s: cannot parse model name: %s" % (model_dir, model, e))
+                errors.append("%s: cannot parse model name: %s" % (model_path, e))
                 continue
             if langs and lang not in langs:
                 continue
+            if processor != model_dir:
+                # the processor comes from the filename, so a misplaced or misnamed
+                # file would otherwise be copied as a model of the wrong type
+                errors.append("%s: the name ends in _%s.pt, which is a %s model, but it is in the %s directory.  Expected a name ending in _%s.pt" %
+                              (model_path, processor_to_ending[processor], processor, model_dir, processor_to_ending[model_dir]))
+                continue
+
+            output_path = os.path.join(args.output_dir, lang, "models", processor, package + '.pt')
+            if output_path in output_sources:
+                errors.append("%s and %s would both be copied to %s" %
+                              (output_sources[output_path], model_path, os.path.relpath(output_path, args.output_dir)))
+                continue
+            output_sources[output_path] = model_path
 
             try:
                 dependencies = get_dependencies(processor, lang, package)
             except Exception as e:
-                errors.append(describe_error("%s/%s" % (model_dir, model), e))
+                errors.append(describe_error(model_path, e))
                 dependencies = None
 
             # md5 is filled in when the model is copied
@@ -582,7 +602,6 @@ def scan_input_dirs(args, errors):
             resources.setdefault(lang, {}).setdefault(processor, {})[package] = entry
 
             input_path = os.path.join(dir_path, model)
-            output_path = os.path.join(args.output_dir, lang, "models", processor, package + '.pt')
             copies.append((input_path, output_path, lang, processor, package))
     print("Found %d models in %s" % (len(copies), args.input_dir))
     return resources, copies
