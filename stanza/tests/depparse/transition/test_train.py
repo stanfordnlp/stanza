@@ -64,8 +64,11 @@ class TestParser:
         """
         trainer = run_training(tmp_path, wordvec_pretrain_file, TRAIN_DATA, DEV_DATA, model_type="transition",
                                extra_args=['--transition_arc_attention', '--transition_arc_attention_dim', '16', '--transition_arc_attention_heads', '2',
-                                           '--transition_arc_attention_layers', '2', '--transition_arc_attention_store', 'output'])
+                                           '--transition_arc_attention_layers', '2', '--transition_arc_attention_store', 'output',
+                                           '--transition_arc_attention_mlp', '--transition_arc_attention_mlp_dim', '24'])
         assert len(trainer.model.arc_attention_layers) == 2
+        assert all(layer.mlp_dim == 24 for layer in trainer.model.arc_attention_layers)
+        assert trainer.model.arc_attention_layers[0].mlp_input.weight.shape == (24, trainer.model.merge_hidden_dim)
         assert trainer.model.arc_attention_store == 'output'
 
     def test_train_lookahead(self, tmp_path, wordvec_pretrain_file):
