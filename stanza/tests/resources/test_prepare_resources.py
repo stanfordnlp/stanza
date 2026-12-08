@@ -608,6 +608,54 @@ def test_error_bad_filename(monkeypatch, fake_config, input_dir, output_dir, cap
     assert_fails_with(monkeypatch, capsys, input_dir, output_dir, ["pos/garbage.pt: cannot parse model name"])
     assert not output_dir.exists()
 
+def test_error_wrong_directory(monkeypatch, fake_config, input_dir, output_dir, capsys):
+    """
+    A file whose name says it is a different processor than its directory is an error
+
+    Here a tagger is in the depparse directory.  Without the check, it
+    would be copied to the same place as the real tagger, and the two
+    copies would race over the same temp file.
+    """
+    write_model(input_dir, "depparse", "en_ewt_charlm_tagger.pt")
+    out = assert_fails_with(monkeypatch, capsys, input_dir, output_dir,
+                            ["depparse/en_ewt_charlm_tagger.pt: the name ends in _tagger.pt, which is a pos model, but it is in the depparse directory.  Expected a name ending in _parser.pt"])
+    # one problem, reported once, not also as a duplicate
+    assert "Found 1 problem(s)" in out
+    assert not output_dir.exists()
+
+def test_error_wrong_directory_charlm(monkeypatch, fake_config, input_dir, output_dir, capsys):
+    """
+    forward_charlm and backward_charlm are told apart, even though both names end in charlm
+    """
+    write_model(input_dir, "forward_charlm", "en_newswiki_backward_charlm.pt")
+    assert_fails_with(monkeypatch, capsys, input_dir, output_dir,
+                      ["forward_charlm/en_newswiki_backward_charlm.pt: the name ends in _backward_charlm.pt, which is a backward_charlm model, but it is in the forward_charlm directory"])
+    assert not output_dir.exists()
+
+def test_error_unknown_directory(monkeypatch, fake_config, input_dir, output_dir, capsys):
+    write_model(input_dir, "tagger", "en_ewt_nocharlm_tagger.pt")
+    assert_fails_with(monkeypatch, capsys, input_dir, output_dir, ["tagger: directory is not named after a processor"])
+    assert not output_dir.exists()
+
+def test_error_wrong_directory_other_lang(monkeypatch, fake_config, input_dir, output_dir):
+    """
+    With --lang, a misplaced model for some other language doesn't stop the run
+    """
+    run_prepare(monkeypatch, input_dir, output_dir)
+    write_model(input_dir, "depparse", "en_ewt_charlm_tagger.pt")
+    run_prepare(monkeypatch, input_dir, output_dir, "--lang", "fr")
+
+def test_error_duplicate_output(monkeypatch, fake_config, input_dir, output_dir, capsys):
+    """
+    Two input files which would be copied to the same output are an error
+
+    split_model_name turns . into _, so these two names give the same package
+    """
+    write_model(input_dir, "pos", "en_ewt.nocharlm_tagger.pt")
+    assert_fails_with(monkeypatch, capsys, input_dir, output_dir,
+                      ["pos/en_ewt.nocharlm_tagger.pt and pos/en_ewt_nocharlm_tagger.pt would both be copied to " + os.path.join("en", "models", "pos", "ewt_nocharlm.pt")])
+    assert not output_dir.exists()
+
 def test_error_unknown_language_code(monkeypatch, fake_config, input_dir, output_dir, capsys):
     # a language in default_treebanks but not in lcode2lang would be dropped by process_lcode
     assert "qqq" not in prepare_resources.lcode2lang
