@@ -322,6 +322,8 @@ def build_argparse():
     parser.add_argument('--transition_arc_attention_dim', type=int, default=64, help="Size of the keys, values, and queries of the attention over the arcs")
     parser.add_argument('--transition_arc_attention_heads', type=int, default=4, help="Number of heads in the attention over the arcs")
     parser.add_argument('--transition_arc_attention_layers', type=int, default=1, help="Number of layers of attention over the arcs.  Each layer's queries are the previous layer's output")
+    parser.add_argument('--transition_arc_attention_mlp', default=False, action='store_true', help="Follow each layer of attention over the arcs with a feed forward layer, whose hidden layer is the size of the arcs unless --transition_arc_attention_mlp_dim is set")
+    parser.add_argument('--transition_arc_attention_mlp_dim', type=int, default=None, help="Size of the hidden layer of the feed forward layers from --transition_arc_attention_mlp.  Defaults to the size of the arcs")
     parser.add_argument('--transition_arc_attention_store', choices=['input', 'output'], default='input',
                         help="Which arcs are stored as the keys and values for the attention.  input: each layer's own input, as in a transformer decoder.  output: the output of the last layer, for every layer")
     parser.add_argument('--transition_lookahead', default=False, action='store_true', help="Use the embedding of the next word in the buffer when scoring transitions, with a learned vector once the buffer is empty")

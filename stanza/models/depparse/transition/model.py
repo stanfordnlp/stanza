@@ -280,13 +280,31 @@ class ArcAttentionLayer(nn.Module):
     Each arc is stored as this layer's keys and values when it is built.
     The output is scaled by gate, which starts small, so the attention
     starts as a small part of each candidate's output
+
+    With mlp_dim > 0, the attention is followed by a feed forward layer,
+    also added to each candidate's output, scaled by mlp_gate
     """
-    def __init__(self, arc_dim, attention_dim):
+    def __init__(self, arc_dim, attention_dim, mlp_dim=0):
         super().__init__()
         self.key_value = nn.Linear(arc_dim, attention_dim * 2)
         self.query = nn.Linear(arc_dim, attention_dim)
         self.output = nn.Linear(attention_dim, arc_dim)
         self.gate = nn.Parameter(torch.tensor(0.1))
+        self.mlp_dim = mlp_dim
+        if mlp_dim > 0:
+            self.mlp_input = nn.Linear(arc_dim, mlp_dim)
+            self.mlp_output = nn.Linear(mlp_dim, arc_dim)
+            self.mlp_gate = nn.Parameter(torch.tensor(0.1))
+
+    def feed_forward(self, arc_hx):
+        """
+        Returns the feed forward layer's output, scaled by mlp_gate, to be added to arc_hx
+
+        Scaling the weights rather than the output means the backward pass
+        doesn't need to keep the full size output for every candidate
+        """
+        hidden = torch.relu(self.mlp_input(arc_hx))
+        return nn.functional.linear(hidden, self.mlp_output.weight * self.mlp_gate, self.mlp_output.bias * self.mlp_gate)
 
 class TransitionParser(EmbeddingParser):
     def __init__(self, args, vocab, emb_matrix=None, foundation_cache=None, bert_model=None, bert_tokenizer=None, force_bert_saved=False, peft_name=None):
@@ -378,7 +396,12 @@ class TransitionParser(EmbeddingParser):
                 raise ValueError("--transition_arc_attention_dim %d must be divisible by --transition_arc_attention_heads %d" %
                                  (attention_dim, self.args['transition_arc_attention_heads']))
             # each layer's queries are the previous layer's output
-            self.arc_attention_layers = nn.ModuleList([ArcAttentionLayer(self.merge_hidden_dim, attention_dim)
+            # the feed forward layer's hidden size is the size of the arcs,
+            # unless --transition_arc_attention_mlp_dim gives another size
+            mlp_dim = 0
+            if self.args.get('transition_arc_attention_mlp', False):
+                mlp_dim = self.args.get('transition_arc_attention_mlp_dim', None) or self.merge_hidden_dim
+            self.arc_attention_layers = nn.ModuleList([ArcAttentionLayer(self.merge_hidden_dim, attention_dim, mlp_dim)
                                                        for _ in range(self.args.get('transition_arc_attention_layers', 1))])
             # input: each layer's keys and values for an arc come from the
             #   arc's input to that layer, as in a transformer decoder
@@ -859,6 +882,9 @@ class TransitionParser(EmbeddingParser):
                 for layer_idx in range(len(self.arc_attention_layers)):
                     layer_inputs.append(arc_hx)
                     arc_hx = arc_hx + self.attend_to_arcs(layer_idx, chosen_arcs, mask, arc_hx, candidate_states, candidate_index[-1], max_candidates)
+                    layer = self.arc_attention_layers[layer_idx]
+                    if layer.mlp_dim > 0:
+                        arc_hx = arc_hx + layer.feed_forward(arc_hx)
                 left_arc_hx, right_arc_hx = arc_hx[:num_left], arc_hx[num_left:]
                 # what is stored for each layer when an arc is built
                 if self.arc_attention_store == 'output':

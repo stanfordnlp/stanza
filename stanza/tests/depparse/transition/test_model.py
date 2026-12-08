@@ -131,6 +131,11 @@ def two_layer_output_model(tmp_path_factory):
                                   ARC_ARGS + ["--transition_arc_attention_layers", "2", "--transition_arc_attention_store", "output"])
 
 @pytest.fixture(scope="module")
+def mlp_output_model(tmp_path_factory):
+    return build_transition_model(tmp_path_factory.mktemp("mlp_output_model"),
+                                  ARC_ARGS + ["--transition_arc_attention_mlp", "--transition_arc_attention_store", "output"])
+
+@pytest.fixture(scope="module")
 def lookahead_model(tmp_path_factory):
     return build_transition_model(tmp_path_factory.mktemp("lookahead_model"), ["--transition_lookahead"])
 
@@ -423,3 +428,33 @@ def test_two_layers_store_output(two_layer_output_model):
     for layer_idx, layer in enumerate(model.arc_attention_layers):
         expected = layer.key_value(scores.arc_hx[-1][row])
         assert torch.allclose(stored.chosen_arcs.buffer[0, 0, layer_idx], expected)
+
+def test_no_mlp(arc_model):
+    """
+    Without --transition_arc_attention_mlp, the layers have no feed forward parameters
+    """
+    for layer in arc_model.arc_attention_layers:
+        assert layer.mlp_dim == 0
+        assert not hasattr(layer, "mlp_input")
+        assert not hasattr(layer, "mlp_gate")
+
+def test_mlp(mlp_output_model):
+    """
+    With the feed forward layer, the scores and the stored output both go through it
+    """
+    torch.manual_seed(1234)
+    model = mlp_output_model
+    layer = model.arc_attention_layers[0]
+    assert layer.mlp_dim == model.merge_hidden_dim
+    assert layer.mlp_input.weight.shape == (model.merge_hidden_dim, model.merge_hidden_dim)
+    heads, word_position = STATES[0]
+    state, _ = state_with_embeddings(model, heads, word_position)
+    candidates = attachment_candidates([state])
+    scores = model.forward([state])[0]
+    for col in candidates.left_cols + candidates.right_cols:
+        gate_grad, mlp_gate_grad = torch.autograd.grad(scores.output_hx[0, col], [layer.gate, layer.mlp_gate], retain_graph=True)
+        assert gate_grad.abs() > 0
+        assert mlp_gate_grad.abs() > 0
+    # with --transition_arc_attention_store output, the stored arcs include the feed forward layer
+    mlp_gate_grad = torch.autograd.grad(scores.arc_hx[0].sum(), layer.mlp_gate, retain_graph=True)[0]
+    assert mlp_gate_grad.abs() > 0
