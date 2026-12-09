@@ -53,7 +53,10 @@ def parse_speaker_segments(text, opener, closer):
     Raises:
         ValueError: if opener == closer (ambiguous delimiter)
         ValueError: if a tag is opened but never closed on the same line
-          (we do not allow tags to span across segment text)
+        ValueError: if a tag label is empty, e.g. "<>"
+        ValueError: if a tag label contains another opener, e.g. "<A<B>"
+        ValueError: if a tag spans a newline, i.e. the closer is on a later
+          line than the opener
     """
     if opener == closer:
         raise ValueError(
@@ -75,11 +78,29 @@ def parse_speaker_segments(text, opener, closer):
             break
         label_start = tag_start + len(opener)
         label_end = text.find(closer, label_start)
-        label = text[label_start:label_end] if label_end >= 0 else ""
-        if label_end < 0 or not label or opener in label or "\n" in label:
+        excerpt = text[tag_start:tag_start + 20]
+        if label_end < 0:
             raise ValueError(
                 "speaker tag opened at character %d is never closed on the "
-                "same line: %r" % (tag_start, text[tag_start:tag_start + 20])
+                "same line: %r" % (tag_start, excerpt)
+            )
+        label = text[label_start:label_end]
+        if not label:
+            raise ValueError(
+                "speaker tag opened at character %d has an empty label; a tag "
+                "needs at least one character between %r and %r: %r"
+                % (tag_start, opener, closer, excerpt)
+            )
+        if opener in label:
+            raise ValueError(
+                "speaker tag opened at character %d has a nested opener in its "
+                "label; a label may not contain %r: %r"
+                % (tag_start, opener, excerpt)
+            )
+        if "\n" in label:
+            raise ValueError(
+                "speaker tag opened at character %d spans a newline; a tag must "
+                "be closed on the same line as its opener: %r" % (tag_start, excerpt)
             )
         tag_end = label_end + len(closer)
         pos = tag_end
