@@ -60,22 +60,29 @@ def parse_speaker_segments(text, opener, closer):
             f"speaker_delim opener and closer must be different characters; got {opener!r} for both"
         )
 
-    # Build a pattern that matches one complete tag.
-    # We do not allow the closer character inside a tag label.
-    escaped_opener = re.escape(opener)
-    escaped_closer = re.escape(closer)
-    tag_pattern = re.compile(
-        f"{escaped_opener}([^{escaped_closer}{escaped_opener}]+){escaped_closer}"
-    )
-
     segments = []
     prev_speaker = None
     prev_end = 0  # position in `text` where the current segment content started
 
-    for m in tag_pattern.finditer(text):
-        label = m.group(1)
-        tag_start = m.start()
-        tag_end = m.end()
+    # Scan for tags by hand rather than with a regex, so that an opener
+    # which does not start a complete tag is an error instead of being
+    # silently left in the segment text.  A tag label may not be empty,
+    # contain another opener, or span a newline.
+    pos = 0
+    while True:
+        tag_start = text.find(opener, pos)
+        if tag_start < 0:
+            break
+        label_start = tag_start + len(opener)
+        label_end = text.find(closer, label_start)
+        label = text[label_start:label_end] if label_end >= 0 else ""
+        if label_end < 0 or not label or opener in label or "\n" in label:
+            raise ValueError(
+                "speaker tag opened at character %d is never closed on the "
+                "same line: %r" % (tag_start, text[tag_start:tag_start + 20])
+            )
+        tag_end = label_end + len(closer)
+        pos = tag_end
 
         # Everything from prev_end to tag_start is the content of the
         # previous segment (or the unlabeled prefix).
