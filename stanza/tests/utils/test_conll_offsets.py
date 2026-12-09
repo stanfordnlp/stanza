@@ -186,3 +186,18 @@ def test_misc_unchanged():
     plain = CoNLL.conll2doc(input_str=ENGLISH)
     offsets = CoNLL.conll2doc(input_str=ENGLISH, reconstruct_text=True)
     assert "{:C-o}".format(plain) == "{:C-o}".format(offsets)
+
+def test_lowercase_spacesafter():
+    """A lowercase spacesafter key means the same as SpacesAfter
+
+    The offset reconstruction already looks for the annotation
+    case-insensitively, and spacesbefore / spaceafter=no are read
+    case-insensitively, but the value of a lowercase spacesafter
+    used to be dropped in favour of a single space
+    """
+    conll = ("1\tHello\t_\t_\t_\t_\t_\t_\t_\tspacesafter=\\n\\n\n"
+             "\n"
+             "1\tBye\t_\t_\t_\t_\t_\t_\t_\t_\n")
+    doc = CoNLL.conll2doc(input_str=conll, reconstruct_text=True)
+    assert doc.text == "Hello\n\nBye"
+    check_offsets(doc)

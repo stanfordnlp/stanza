@@ -799,16 +799,20 @@ def misc_to_space_after(misc):
     if not misc:
         return " "
     pieces = misc.split("|")
+    # the key is matched case-insensitively, as in misc_to_space_before
+    # and in the CoNLL offset reconstruction: a treebank writing
+    # spacesafter=\n means the same thing as SpacesAfter=\n, and
+    # silently falling back to a single space loses the annotation
     if any(piece.lower() == "spaceafter=no" for piece in pieces):
         return ""
-    if "SpaceAfter=Yes" in pieces:
+    if any(piece.lower() == "spaceafter=yes" for piece in pieces):
         # as of UD 2.11, the Cantonese treebank had this as a misc feature
         return " "
-    if "SpaceAfter=No~" in pieces:
+    if any(piece.lower() == "spaceafter=no~" for piece in pieces):
         # as of UD 2.11, a weird typo in the Russian Taiga dataset
         return ""
     for piece in pieces:
-        if piece.startswith("SpaceAfter=") or piece.startswith("SpacesAfter="):
+        if piece.lower().startswith(("spaceafter=", "spacesafter=")):
             misc_space = piece.split("=", maxsplit=1)[1]
             return unescape_misc_space(misc_space)
     return " "
