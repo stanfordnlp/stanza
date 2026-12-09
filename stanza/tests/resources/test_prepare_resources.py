@@ -658,6 +658,25 @@ def test_error_duplicate_output(monkeypatch, fake_config, input_dir, output_dir,
                       ["pos/en_ewt.nocharlm_tagger.pt and pos/en_ewt_nocharlm_tagger.pt would both be copied to " + os.path.join("en", "models", "pos", "ewt_nocharlm.pt")])
     assert not output_dir.exists()
 
+def test_error_unsafe_model_name(monkeypatch, fake_config, input_dir, output_dir, capsys):
+    """
+    A model whose name stanza would refuse to download is an error before anything is copied
+    """
+    write_model(input_dir, "ner", "en_onto+notes_nertagger.pt")
+    out = assert_fails_with(monkeypatch, capsys, input_dir, output_dir,
+                            ["ner/en_onto+notes_nertagger.pt: Refusing to use package 'onto+notes'"])
+    assert "Found 1 problem(s)" in out
+    assert not output_dir.exists()
+
+def test_error_unsafe_default_package(monkeypatch, fake_config, input_dir, output_dir, capsys):
+    """
+    Names from default_packages go through the same check as the names in resources.json downloaded by stanza
+    """
+    prepare_resources.default_ners["en"] = "../ontonotes_charlm"
+    assert_fails_with(monkeypatch, capsys, input_dir, output_dir,
+                      ["Refusing to use ner package in en ", "'../ontonotes_charlm' in the resources being built"])
+    assert not output_dir.exists()
+
 def test_error_unknown_language_code(monkeypatch, fake_config, input_dir, output_dir, capsys):
     # a language in default_treebanks but not in lcode2lang would be dropped by process_lcode
     assert "qqq" not in prepare_resources.lcode2lang
