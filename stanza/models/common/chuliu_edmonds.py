@@ -260,7 +260,6 @@ def chuliu_edmonds_one_root(scores):
     # we therefore copy the array so it doesn't get messed up at the source
     scores = scores.copy()
     scores = scores.astype(np.float64)
-    finite_scores = scores[np.isfinite(scores)]
     # Penalize each root arc by more than the total score difference
     # between any two trees, so that a tree with fewer root arcs always
     # wins over a tree with more of them.  Rescaling by the lowest score
@@ -269,6 +268,7 @@ def chuliu_edmonds_one_root(scores):
     # score is close to zero the penalty is smaller than the gain from
     # an extra root arc.  The +1 covers the degenerate case where all
     # of the scores are equal.
+    finite_scores = scores[np.isfinite(scores)]
     penalty = scores.shape[0] * (finite_scores.max() - finite_scores.min()) + 1
     scores[:, 0] = scores[:, 0] - penalty
     tree = chuliu_edmonds(scores)
