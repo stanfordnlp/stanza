@@ -137,18 +137,40 @@ def test_parse_same_opener_closer_raises():
 def test_parse_unclosed_tag_raises():
     # the docstring promises a ValueError for a tag which is opened but
     # never closed, rather than leaving it in the segment text
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="never closed"):
         parse_speaker_segments("<A>Hello. <B", "<", ">")
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="never closed"):
         parse_speaker_segments("Hello <A", "<", ">")
 
 def test_parse_tag_spanning_newline_raises():
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="spans a newline"):
         parse_speaker_segments("<A\nB>Hello.", "<", ">")
 
 def test_parse_empty_label_raises():
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="empty label"):
         parse_speaker_segments("<>Hello.", "<", ">")
+
+
+def test_parse_nested_opener_in_label_raises():
+    # <A<B>Hi closes the first tag at the first ">", so the label would be
+    # "A<B"; an opener inside a label is an error, not a nested tag
+    with pytest.raises(ValueError, match="nested opener"):
+        parse_speaker_segments("<A<B>Hi", "<", ">")
+
+
+def test_parse_error_messages_distinguish_cases():
+    # the failure modes must not share one message: each names what actually
+    # went wrong, so a bug report can tell them apart
+    messages = []
+    for bad in ("<>Hi", "<A<B>Hi", "<A\nB>Hi", "<A"):
+        with pytest.raises(ValueError) as excinfo:
+            parse_speaker_segments(bad, "<", ">")
+        messages.append(str(excinfo.value))
+    assert len(set(messages)) == 4, messages
+    assert "empty label" in messages[0]
+    assert "nested opener" in messages[1]
+    assert "spans a newline" in messages[2]
+    assert "never closed" in messages[3]
 
 def test_parse_consecutive_tags_empty_middle():
     # <A> produces an empty segment before <B> takes over
