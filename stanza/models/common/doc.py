@@ -1019,6 +1019,7 @@ class Sentence(StanzaObject):
                     #   multi_word_token_misc.match(entry.get(MISC)) if entry.get(MISC, None)
                     self.words[-1] = new_word
                     self.tokens[-1].words[-1] = new_word
+                    new_word.parent = self.tokens[-1]
                     continue
                 self.words.append(new_word)
                 idx = entry.get(ID)[0]
