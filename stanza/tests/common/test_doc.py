@@ -152,6 +152,25 @@ def test_doc_id_comment(doc):
     assert len([x for x in doc.sentences[0].comments if x.startswith("# doc_id")]) == 1
     assert doc.sentences[0].doc_id == "bar"
 
+def test_single_word_mwt_expansion_word_parent():
+    """
+    A token marked MWT=Yes followed by a single-word expansion with the
+    same id replaces the Word in the Token.  The replacement word should
+    point back at its token, like every other word in a sentence.
+    """
+    doc = Document([[
+        {ID: 1, TEXT: "cannot", "misc": "MWT=Yes"},
+        {ID: 1, TEXT: "cannot", "lemma": "can", "upos": "AUX"},
+        {ID: 2, TEXT: "."},
+    ]])
+    sentence = doc.sentences[0]
+    assert len(sentence.words) == 2
+    assert sentence.words[0].lemma == "can"
+    assert sentence.tokens[0].words[0] is sentence.words[0]
+    for word in sentence.words:
+        assert word.parent is not None
+        assert word in word.parent.words
+
 @pytest.mark.parametrize("expansion", ["dunno", "do not", "do not know"])
 def test_manual_mwt_ids_after_automatic_expansion(expansion):
     doc = Document([[
