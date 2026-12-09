@@ -318,6 +318,61 @@ def build_argparse():
     # a second set of baseline runs without the lookahead.  The extra
     # inputs widen the attachment layers, which slows down training, so
     # this is off by default.
+    # --transition_arc_attention lets each attachment candidate attend to the
+    # arcs already built in its state, with a residual connection, before the
+    # attachment and deprel scores.  LAS averaged over 5 seeds (3 for it_vit
+    # with "1 out"), with the same training settings for each:
+    #
+    #   none     without the attention
+    #   1 in     1 layer, --transition_arc_attention_store input
+    #   1 out    1 layer, --transition_arc_attention_store output
+    #   1 out+   1 layer, store output, --transition_arc_attention_mlp
+    #   2 out    --transition_arc_attention_layers 2, store output
+    #
+    #   dev               none    1 in   1 out  1 out+   2 out
+    #   de_gsd           89.09   89.03   89.06   89.10   88.97
+    #   en_ewt           94.05   94.02   94.14   94.10   94.03
+    #   fi_tdt           92.85   92.92   93.06   93.01   92.99
+    #   it_vit           90.33   90.39   90.40   90.39   90.35
+    #   ta_ttb           73.81   73.84   74.25   73.93   74.18
+    #   zh-hans_gsdsimp  87.71   87.61   87.65   87.60   87.57
+    #   mean change              -0.00   +0.12   +0.05   +0.04
+    #
+    #   test              none    1 in   1 out  1 out+   2 out
+    #   de_gsd           86.87   86.61   86.60   86.63   86.65
+    #   en_ewt           93.67   93.59   93.68   93.74   93.59
+    #   fi_tdt           93.32   93.46   93.51   93.47   93.45
+    #   it_vit           90.72   90.79   90.72   90.79   90.74
+    #   ta_ttb           72.22   71.75   72.26   71.90   72.39
+    #   zh-hans_gsdsimp  87.25   87.36   87.28   87.41   87.28
+    #   mean change              -0.08   -0.00   -0.02   +0.01
+    #
+    # A few changes reach p < 0.05 individually, such as en_ewt dev +0.10 and
+    # de_gsd test -0.27 with "1 out", but none would after correcting for the
+    # 12 comparisons of each configuration.  The best on dev, "1 out", gains
+    # nothing on test.  de_gsd test is 0.2 to 0.3 lower with every
+    # configuration, but a second set of baseline runs for de_gsd averaged
+    # 88.95 / 86.70, so the baseline above may have been a high one.
+    #
+    # The models do use the attention: with "1 in", the gate grew from 0.1
+    # to between 0.18 and 0.33 in training.  Still, what the arcs add may
+    # already be known from the transition and partial tree LSTMs.
+    #
+    # An earlier version, where the queries were each candidate's merged
+    # words and the arcs were built from their dependent, head, and
+    # relation, averaged +0.05 on dev and -0.21 on test over these treebanks.
+    #
+    # Floquet et al. (2025, arXiv 2501.09451) report about 0.1 LAS on UD
+    # from Transformer layers over the candidate arcs of a graph parser, and
+    # nothing more from a second layer.  Their arcs attend to the competing
+    # candidates, rather than to the arcs already built.
+    #
+    # Training EWT on CPU with batches of 600 words, the peak memory was
+    # 4.1 GB without the attention, 4.4 GB with "1 out", 4.7 GB with "2 out",
+    # 5.1 GB with "1 out+", and 6.1 GB with 2 layers, store output, and the MLP.
+    #
+    # These were used to choose "1 out" to compare with no attention and with
+    # --transition_lookahead on six other treebanks.
     parser.add_argument('--transition_arc_attention', default=False, action='store_true', help="Each attachment candidate's output attends to the arcs already built, with a residual connection")
     parser.add_argument('--transition_arc_attention_dim', type=int, default=64, help="Size of the keys, values, and queries of the attention over the arcs")
     parser.add_argument('--transition_arc_attention_heads', type=int, default=4, help="Number of heads in the attention over the arcs")
