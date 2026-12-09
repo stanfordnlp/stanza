@@ -260,10 +260,19 @@ def chuliu_edmonds_one_root(scores):
     # we therefore copy the array so it doesn't get messed up at the source
     scores = scores.copy()
     scores = scores.astype(np.float64)
-    min_score = scores[np.isfinite(scores)].min()
-    scores[:, 0] = scores[:, 0] + (min_score * scores.shape[0])
+    finite_scores = scores[np.isfinite(scores)]
+    # Penalize each root arc by more than the total score difference
+    # between any two trees, so that a tree with fewer root arcs always
+    # wins over a tree with more of them.  Rescaling by the lowest score
+    # alone does not guarantee this: when the scores are all positive it
+    # rewards root arcs instead of penalizing them, and when the lowest
+    # score is close to zero the penalty is smaller than the gain from
+    # an extra root arc.  The +1 covers the degenerate case where all
+    # of the scores are equal.
+    penalty = scores.shape[0] * (finite_scores.max() - finite_scores.min()) + 1
+    scores[:, 0] = scores[:, 0] - penalty
     tree = chuliu_edmonds(scores)
     # +1 because we cut off the first column of the tree
     roots_to_try = np.where(np.equal(tree[1:], 0))[0]+1
-    assert len(roots_to_try) == 1, "Rescaling by the lowest score should have prevented using multiple root edges"
+    assert len(roots_to_try) == 1, "Rescaling the root arcs should have prevented using multiple root edges"
     return tree
