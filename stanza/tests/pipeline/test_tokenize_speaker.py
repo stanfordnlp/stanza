@@ -134,6 +134,22 @@ def test_parse_same_opener_closer_raises():
     with pytest.raises(ValueError):
         parse_speaker_segments("text", "|", "|")
 
+def test_parse_unclosed_tag_raises():
+    # the docstring promises a ValueError for a tag which is opened but
+    # never closed, rather than leaving it in the segment text
+    with pytest.raises(ValueError):
+        parse_speaker_segments("<A>Hello. <B", "<", ">")
+    with pytest.raises(ValueError):
+        parse_speaker_segments("Hello <A", "<", ">")
+
+def test_parse_tag_spanning_newline_raises():
+    with pytest.raises(ValueError):
+        parse_speaker_segments("<A\nB>Hello.", "<", ">")
+
+def test_parse_empty_label_raises():
+    with pytest.raises(ValueError):
+        parse_speaker_segments("<>Hello.", "<", ">")
+
 def test_parse_consecutive_tags_empty_middle():
     # <A> produces an empty segment before <B> takes over
     result = parse_speaker_segments("<A><B>Hello.", "<", ">")
