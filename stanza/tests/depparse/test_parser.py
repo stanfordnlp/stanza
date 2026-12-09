@@ -9,6 +9,7 @@ import pytest
 
 import torch
 
+from stanza.models import parser
 from stanza.models.common import pretrain
 from stanza.models.depparse.data import DataLoader
 from stanza.models.depparse.trainer import Trainer
@@ -205,3 +206,29 @@ class TestParser:
         for opt in trainer.optimizer.values():
             assert isinstance(opt, torch.optim.SGD)
 
+
+
+@pytest.mark.parametrize("extra_args, expected", [
+    ([], ""),
+    (["--transition_arc_attention"], "arcL1I"),
+    (["--transition_arc_attention", "--transition_arc_attention_store", "output"], "arcL1O"),
+    (["--transition_arc_attention", "--transition_arc_attention_layers", "2", "--transition_arc_attention_store", "output"], "arcL2O"),
+    (["--transition_arc_attention", "--transition_arc_attention_store", "output", "--transition_arc_attention_mlp"], "arcL1OMLP"),
+    (["--transition_arc_attention", "--transition_arc_attention_mlp", "--transition_arc_attention_mlp_dim", "256"], "arcL1IM256"),
+    # the MLP size alone doesn't turn on the MLP
+    (["--transition_arc_attention", "--transition_arc_attention_mlp_dim", "256"], "arcL1I"),
+    # nor do the other options turn on the attention
+    (["--transition_arc_attention_layers", "2", "--transition_arc_attention_mlp"], ""),
+])
+def test_arc_attention_name(extra_args, expected):
+    """
+    {arc} in --save_name describes the arc attention options
+    """
+    args = parser.parse_args(["--shorthand", "en_test", "--save_name", "{shorthand}_{arc}_parser.pt", "--save_dir", "saved"] + extra_args)
+    assert parser.arc_attention_name(args) == expected
+    model_file = parser.model_file_name(args)
+    if expected:
+        assert model_file == os.path.join("saved", "en_test_%s_parser.pt" % expected)
+    else:
+        # the empty field leaves no doubled _
+        assert model_file == os.path.join("saved", "en_test_parser.pt")
