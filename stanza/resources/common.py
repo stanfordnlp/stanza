@@ -61,6 +61,96 @@ class UnknownProcessorError(ValueError):
         super().__init__(f"Unknown processor type requested: {unknown}")
         self.unknown_processor = unknown
 
+class UnsafeResourceNameError(ValueError):
+    """
+    A language, processor or package name which is not safe to use as a directory or file name
+    """
+    def __init__(self, description, name, source=None):
+        where = f" in {source}" if source else ""
+        super().__init__(f"Refusing to use {description} {name!r}{where}: names of languages, processors and packages "
+                         f"may only contain letters, digits, _ and -, and must not start with -")
+        self.name = name
+
+# Language, processor and package names become directory and file names
+# under the model directory, so they must be a single, plain path component.
+# Allowing only these characters rules out .., /, \, drive letters such as C:,
+# absolute paths and control characters, and every name ever published
+# in resources.json fits
+SAFE_NAME_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_-]*")
+
+def check_resource_name(name, description, source=None):
+    """
+    Raise UnsafeResourceNameError unless name is safe to use as a single path component
+    """
+    if not isinstance(name, str) or SAFE_NAME_RE.fullmatch(name) is None:
+        raise UnsafeResourceNameError(description, name, source)
+
+def _check_processor_packages(processors, description, source):
+    """
+    Check a dict of processor -> package name, as in a resources.json packages entry
+
+    The package can also be a list of package names, and the processor
+    "optional" holds a nested dict of the same form.
+    """
+    if not isinstance(processors, dict):
+        raise UnsafeResourceNameError(description, processors, source)
+    for processor, package in processors.items():
+        check_resource_name(processor, f"processor in {description}", source)
+        if processor == 'optional' and isinstance(package, dict):
+            _check_processor_packages(package, f"optional processors in {description}", source)
+            continue
+        packages = package if isinstance(package, list) else [package]
+        for name in packages:
+            check_resource_name(name, f"{processor} package in {description}", source)
+
+def validate_resources(resources, source=None):
+    """
+    Check that every name in resources which can become part of a path is safe
+
+    resources.json comes from the network, and its language aliases,
+    processor names, package names and dependency names are joined
+    onto the model directory to decide where models are downloaded,
+    where default.zip is extracted, and where models are loaded from.
+    A name such as ../.. or an absolute path would move any of those
+    outside the model directory.
+
+    Raises UnsafeResourceNameError if anything is unsafe
+    """
+    if not isinstance(resources, dict):
+        raise UnsafeResourceNameError("resources", type(resources).__name__, source)
+    for lang, lang_resources in resources.items():
+        if not isinstance(lang_resources, dict):
+            # such as the url template
+            continue
+        check_resource_name(lang, "language", source)
+        if 'alias' in lang_resources:
+            check_resource_name(lang_resources['alias'], f"alias of {lang}", source)
+            continue
+        for key, value in lang_resources.items():
+            if not isinstance(value, dict):
+                # such as default_md5 or lang_name
+                continue
+            check_resource_name(key, f"processor of {lang}", source)
+            if key == PACKAGES:
+                for package_name, processors in value.items():
+                    check_resource_name(package_name, f"package name of {lang}", source)
+                    _check_processor_packages(processors, f"{lang} package {package_name}", source)
+            elif key == 'default_processors':
+                _check_processor_packages(value, f"{lang} default_processors", source)
+            else:
+                for package, entry in value.items():
+                    check_resource_name(package, f"{lang} {key} package", source)
+                    if not isinstance(entry, dict):
+                        continue
+                    dependencies = entry.get('dependencies', [])
+                    if not isinstance(dependencies, list):
+                        raise UnsafeResourceNameError(f"dependencies of {lang} {key} {package}", dependencies, source)
+                    for dependency in dependencies:
+                        if not isinstance(dependency, dict):
+                            raise UnsafeResourceNameError(f"dependency of {lang} {key} {package}", dependency, source)
+                        check_resource_name(dependency.get('model'), f"dependency processor of {lang} {key} {package}", source)
+                        check_resource_name(dependency.get('package'), f"dependency package of {lang} {key} {package}", source)
+
 ModelSpecification = namedtuple('ModelSpecification', ['processor', 'package', 'dependencies'])
 
 def ensure_dir(path):
@@ -560,6 +650,9 @@ def download_resources_json(model_dir=DEFAULT_MODEL_DIR,
 def load_resources_json(model_dir=DEFAULT_MODEL_DIR, resources_filepath=None):
     """
     Unpack the resources json file from the given model_dir
+
+    Every name in it which can become part of a path is checked with
+    validate_resources, so nothing loaded from it can point outside the model directory.
     """
     if resources_filepath is None:
         resources_filepath = os.path.join(model_dir, 'resources.json')
@@ -567,6 +660,7 @@ def load_resources_json(model_dir=DEFAULT_MODEL_DIR, resources_filepath=None):
         raise ResourcesFileNotFoundError(resources_filepath)
     with open(resources_filepath, encoding="utf-8") as fin:
         resources = json.load(fin)
+    validate_resources(resources, resources_filepath)
     return resources
 
 def get_language_resources(resources, lang):
@@ -614,6 +708,14 @@ def download_models(download_list,
                     model_url=DEFAULT_MODEL_URL,
                     proxies=None,
                     log_info=True):
+    # the names become the download path under model_dir
+    # resources from load_resources_json are already checked, but the
+    # download list and resources can also come straight from the caller
+    check_resource_name(lang, "language")
+    for key, value in download_list:
+        check_resource_name(key, "processor")
+        check_resource_name(value, f"{key} package")
+
     lang_name = resources.get(lang, {}).get('lang_name', lang)
     download_table = make_table(['Processor', 'Package'], download_list)
     if log_info:
@@ -681,6 +783,8 @@ def download(
         if 'alias' in resources[lang]:
             logger.info(f'"{lang}" is an alias for "{resources[lang]["alias"]}"')
             lang = resources[lang]['alias']
+        # lang is the directory default.zip is downloaded to and extracted in
+        check_resource_name(lang, "language")
         lang_name = resources.get(lang, {}).get('lang_name', lang)
         url = expand_model_url(resources, model_url)
 
