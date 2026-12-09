@@ -85,7 +85,7 @@ import requests
 
 from stanza import __resources_version__
 from stanza.models.common.constant import lcode2lang, two_to_three_letters, three_to_two_letters, extra_lcode_to_lang
-from stanza.resources.common import STANZA_RESOURCES_GITHUB, _is_within_directory
+from stanza.resources.common import STANZA_RESOURCES_GITHUB, UnsafeResourceNameError, _is_within_directory, check_resource_name, validate_resources
 from stanza.resources.default_packages import PACKAGES, TRANSFORMERS, TRANSFORMER_NICKNAMES
 from stanza.resources.default_packages import *
 from stanza.utils.datasets.prepare_lemma_classifier import DATASET_MAPPING as LEMMA_CLASSIFIER_DATASETS
@@ -599,6 +599,14 @@ def scan_input_dirs(args, errors):
                 # file would otherwise be copied as a model of the wrong type
                 errors.append("%s: the name ends in _%s.pt, which is a %s model, but it is in the %s directory.  Expected a name ending in _%s.pt" %
                               (model_path, processor_to_ending[processor], processor, model_dir, processor_to_ending[model_dir]))
+                continue
+            try:
+                # stanza refuses to download names which aren't safe path components,
+                # so a model with such a name would be unusable once published
+                check_resource_name(lang, "language")
+                check_resource_name(package, "package")
+            except UnsafeResourceNameError as e:
+                errors.append("%s: %s" % (model_path, e))
                 continue
 
             output_path = os.path.join(args.output_dir, lang, "models", processor, package + '.pt')
@@ -1555,6 +1563,12 @@ def main():
     zip_plans = plan_default_zips(resources, args, errors)
     if not args.packages_only:
         check_lcode(resources, args, errors)
+    try:
+        # the same check stanza does when it loads resources.json, which also
+        # covers the package names which come from default_packages
+        validate_resources(resources, "the resources being built")
+    except UnsafeResourceNameError as e:
+        errors.append(str(e))
     report_errors(errors)
     print("Planning took %.1fs" % (time.time() - start))
 
