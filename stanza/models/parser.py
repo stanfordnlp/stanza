@@ -233,7 +233,7 @@ def build_argparse():
     parser.add_argument('--log_step', type=int, default=20, help='Print log every k steps.')
     parser.add_argument('--log_norms', action='store_true', default=False, help='Log the norms of all the parameters (noisy!)')
     parser.add_argument('--save_dir', type=str, default='saved_models/depparse', help='Root dir for saving models.')
-    parser.add_argument('--save_name', type=str, default="{shorthand}_{embedding}_parser.pt", help="File name to save the model")
+    parser.add_argument('--save_name', type=str, default="{shorthand}_{embedding}_parser.pt", help="File name to save the model.  {arc} describes the --transition_arc_attention options, such as arcL1OMLP")
     parser.add_argument('--continue_from', type=str, default=None, help="File name to preload the model to continue training from")
 
     parser.add_argument('--seed', type=int, default=1234)
@@ -414,8 +414,27 @@ def main(args=None):
     else:
         return evaluate(args)
 
+def arc_attention_name(args):
+    """
+    Describes the --transition_arc_attention options, for {arc} in --save_name
+
+    Empty without the arc attention.  Otherwise, "arc", then L and the
+    number of layers, then I or O for storing the input or output of
+    the layers, then MLP for the feed forward layers, or M and their
+    size if --transition_arc_attention_mlp_dim is set.  For example,
+    arcL1I, arcL2O, arcL1OMLP, or arcL1OM256
+    """
+    if not args.get('transition_arc_attention', False):
+        return ""
+    name = "arcL%d" % args.get('transition_arc_attention_layers', 1)
+    name += "O" if args.get('transition_arc_attention_store', 'input') == 'output' else "I"
+    if args.get('transition_arc_attention_mlp', False):
+        mlp_dim = args.get('transition_arc_attention_mlp_dim', None)
+        name += "M%d" % mlp_dim if mlp_dim else "MLP"
+    return name
+
 def model_file_name(args):
-    return utils.standard_model_file_name(args, "parser")
+    return utils.standard_model_file_name(args, "parser", arc=arc_attention_name(args))
 
 # TODO: refactor with everywhere
 def load_pretrain(args):
