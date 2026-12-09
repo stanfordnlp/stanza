@@ -150,13 +150,23 @@ def test_parse_empty_label_raises():
     with pytest.raises(ValueError, match="empty label"):
         parse_speaker_segments("<>Hello.", "<", ">")
 
-
 def test_parse_nested_opener_in_label_raises():
     # <A<B>Hi closes the first tag at the first ">", so the label would be
     # "A<B"; an opener inside a label is an error, not a nested tag
     with pytest.raises(ValueError, match="nested opener"):
         parse_speaker_segments("<A<B>Hi", "<", ">")
+    # the likely cause is a missing closer, so the message suggests it
+    with pytest.raises(ValueError, match="missing '>'"):
+        parse_speaker_segments("<A Hello. <B>Bye.", "<", ">")
 
+def test_parse_missing_closer_before_next_line():
+    # the label of the unclosed <A would contain both a newline and the
+    # next line's <B>.  the newline is the more useful report, since it
+    # points at the line with the missing closer
+    with pytest.raises(ValueError, match="spans a newline"):
+        parse_speaker_segments("<A Hello.\n<B>Bye.", "<", ">")
+    with pytest.raises(ValueError, match="spans a newline"):
+        parse_speaker_segments("<A\nB<C>x", "<", ">")
 
 def test_parse_error_messages_distinguish_cases():
     # the failure modes must not share one message: each names what actually

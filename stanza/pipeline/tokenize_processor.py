@@ -28,6 +28,17 @@ logger = logging.getLogger('stanza')
 TOKEN_TOO_LONG_REPLACEMENT = "<UNK>"
 
 
+def _speaker_tag_error(text, tag_start, problem):
+    """
+    Build the ValueError for a malformed speaker tag starting at tag_start,
+    with a short excerpt of the text so the user can find it
+    """
+    return ValueError(
+        "speaker tag opened at character %d %s: %r"
+        % (tag_start, problem, text[tag_start:tag_start + 20])
+    )
+
+
 def parse_speaker_segments(text, opener, closer):
     """
     Parse a raw text string containing inline speaker tags into a list of
@@ -52,11 +63,11 @@ def parse_speaker_segments(text, opener, closer):
 
     Raises:
         ValueError: if opener == closer (ambiguous delimiter)
-        ValueError: if a tag is opened but never closed on the same line
+        ValueError: if a tag is opened but never closed
         ValueError: if a tag label is empty, e.g. "<>"
-        ValueError: if a tag label contains another opener, e.g. "<A<B>"
         ValueError: if a tag spans a newline, i.e. the closer is on a later
           line than the opener
+        ValueError: if a tag label contains another opener, e.g. "<A<B>"
     """
     if opener == closer:
         raise ValueError(
@@ -67,10 +78,15 @@ def parse_speaker_segments(text, opener, closer):
     prev_speaker = None
     prev_end = 0  # position in `text` where the current segment content started
 
-    # Scan for tags by hand rather than with a regex, so that an opener
-    # which does not start a complete tag is an error instead of being
-    # silently left in the segment text.  A tag label may not be empty,
-    # contain another opener, or span a newline.
+    # Scan for tags by hand, so that every opener must start a complete
+    # tag: an opener which does not is an error, not text left in the
+    # segment.  A tag label may not be empty, span a newline, or contain
+    # another opener.
+    #
+    # The newline check comes before the nested opener check because the
+    # most likely cause of both is a missing closer.  "<A Hello.\n<B>Bye."
+    # should report that the tag on the first line is never closed there,
+    # not that its "label" runs into the next tag.
     pos = 0
     while True:
         tag_start = text.find(opener, pos)
@@ -78,29 +94,25 @@ def parse_speaker_segments(text, opener, closer):
             break
         label_start = tag_start + len(opener)
         label_end = text.find(closer, label_start)
-        excerpt = text[tag_start:tag_start + 20]
         if label_end < 0:
-            raise ValueError(
-                "speaker tag opened at character %d is never closed on the "
-                "same line: %r" % (tag_start, excerpt)
-            )
+            raise _speaker_tag_error(text, tag_start, "is never closed")
         label = text[label_start:label_end]
         if not label:
-            raise ValueError(
-                "speaker tag opened at character %d has an empty label; a tag "
-                "needs at least one character between %r and %r: %r"
-                % (tag_start, opener, closer, excerpt)
-            )
-        if opener in label:
-            raise ValueError(
-                "speaker tag opened at character %d has a nested opener in its "
-                "label; a label may not contain %r: %r"
-                % (tag_start, opener, excerpt)
+            raise _speaker_tag_error(
+                text, tag_start,
+                "has an empty label; a tag needs at least one character "
+                "between %r and %r" % (opener, closer)
             )
         if "\n" in label:
-            raise ValueError(
-                "speaker tag opened at character %d spans a newline; a tag must "
-                "be closed on the same line as its opener: %r" % (tag_start, excerpt)
+            raise _speaker_tag_error(
+                text, tag_start,
+                "spans a newline; a tag must be closed on the same line as its opener"
+            )
+        if opener in label:
+            raise _speaker_tag_error(
+                text, tag_start,
+                "has a nested opener in its label; a label may not contain %r "
+                "(missing %r on this tag?)" % (opener, closer)
             )
         tag_end = label_end + len(closer)
         pos = tag_end
