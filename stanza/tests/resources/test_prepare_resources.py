@@ -20,6 +20,7 @@ import pytest
 
 import stanza
 import stanza.resources.prepare_resources as prepare_resources
+from stanza.resources import common
 from stanza.utils.datasets.prepare_lemma_classifier import default_lemma_charlm, uses_lemma_classifier
 
 from stanza.tests import *
@@ -870,6 +871,85 @@ def test_versions_second_update(monkeypatch, fake_config, input_dir, output_dir,
         ("en", "depparse", "ewt_charlm"): second["en"]["depparse"]["ewt_charlm"]["md5"],
         ("en", "default.zip", None): second["en"]["default_md5"],
     }
+
+def model_entry(lang_resources, processor, package):
+    """
+    A model's entry as it appears in a revision, without its fallback md5
+    """
+    return {key: value for key, value in lang_resources[processor][package].items() if key != "alternate_md5"}
+
+def test_revisions_recorded(monkeypatch, fake_config, input_dir, output_dir, published_path):
+    """
+    Each new version records only the models and fields which changed, and every earlier version can be rebuilt
+    """
+    first = run_prepare(monkeypatch, input_dir, output_dir)
+    assert all("revisions" not in first[lang] for lang in ("en", "fr", "multilingual"))
+    publish(output_dir, published_path)
+
+    write_model(input_dir, "pos", "en_ewt_charlm_tagger.pt", b"retrained tagger")
+    second = run_published(monkeypatch, input_dir, output_dir, published_path)
+    # only the tagger, and the default.zip it is part of
+    assert second["en"]["revisions"] == {
+        RV: {"models": {"pos": {"ewt_charlm": model_entry(first["en"], "pos", "ewt_charlm")}},
+             "fields": {"default_md5": first["en"]["default_md5"]}},
+    }
+    assert "revisions" not in second["fr"]
+    publish(output_dir, published_path)
+
+    write_model(input_dir, "depparse", "en_ewt_charlm_parser.pt", b"retrained parser")
+    third = run_published(monkeypatch, input_dir, output_dir, published_path)
+    assert third["en"]["model_version"] == RV + ".2"
+    # the parser hadn't changed since RV, so it only appears in the revision of the version before it changed
+    assert third["en"]["revisions"] == {
+        RV: second["en"]["revisions"][RV],
+        RV + ".1": {"models": {"depparse": {"ewt_charlm": model_entry(second["en"], "depparse", "ewt_charlm")}},
+                    "fields": {"default_md5": second["en"]["default_md5"]}},
+    }
+
+    # stanza accepts the result, and rebuilds each version exactly
+    resources = common.load_resources_json(str(output_dir))
+    assert common.available_model_versions(resources["en"]) == [RV, RV + ".1", RV + ".2"]
+    for version, built in ((RV, first), (RV + ".1", second), (RV + ".2", third)):
+        selected = common.select_model_version(resources, "en", version)["en"]
+        assert selected["model_version"] == version
+        assert common.version_entry(selected) == common.version_entry(built["en"])
+
+def test_revisions_added_and_removed_models(monkeypatch, fake_config, input_dir, output_dir, published_path):
+    """
+    A model added in a version is None in the revision before it, and a removed model keeps its entry there
+    """
+    first = run_prepare(monkeypatch, input_dir, output_dir)
+    publish(output_dir, published_path)
+    write_model(input_dir, "pos", "fr_extra_nocharlm_tagger.pt")
+    os.remove(input_dir / "lemma" / "en_ewt_charlm_lemmatizer.pt")
+    second = run_published(monkeypatch, input_dir, output_dir, published_path)
+
+    assert second["fr"]["revisions"][RV]["models"] == {"pos": {"extra_nocharlm": None}}
+    assert second["en"]["revisions"][RV]["models"] == {"lemma": {"ewt_charlm": model_entry(first["en"], "lemma", "ewt_charlm")}}
+    # without the charlm lemmatizer, default_accurate changed, so the packages are kept too
+    assert second["en"]["revisions"][RV]["fields"]["packages"] == first["en"]["packages"]
+
+    resources = common.load_resources_json(str(output_dir))
+    for lang in ("en", "fr"):
+        selected = common.select_model_version(resources, lang, RV)[lang]
+        assert common.version_entry(selected) == common.version_entry(first[lang])
+
+def test_revisions_kept(monkeypatch, fake_config, input_dir, output_dir, published_path):
+    """
+    Revisions are carried along by rebuilds which change nothing, and by clearing the fallbacks
+    """
+    run_prepare(monkeypatch, input_dir, output_dir)
+    publish(output_dir, published_path)
+    write_model(input_dir, "pos", "en_ewt_charlm_tagger.pt", b"retrained en pos model")
+    second = run_published(monkeypatch, input_dir, output_dir, published_path)
+    publish(output_dir, published_path)
+
+    third = run_published(monkeypatch, input_dir, output_dir, published_path)
+    assert third["en"]["revisions"] == second["en"]["revisions"]
+    fourth = run_published(monkeypatch, input_dir, output_dir, published_path, "--clear_alternate_md5")
+    assert fourth["en"]["revisions"] == second["en"]["revisions"]
+    fifth = run_prepare(monkeypatch, input_dir, output_dir, "--packages_only", "--clear_alternate_md5")
+    assert fifth["en"]["revisions"] == second["en"]["revisions"]
 
 def test_versions_unchanged_keeps_published_fallbacks(monkeypatch, fake_config, input_dir, output_dir, published_path):
     run_prepare(monkeypatch, input_dir, output_dir)

@@ -29,7 +29,7 @@ from stanza.pipeline.coref_processor import CorefProcessor
 from stanza.pipeline.depparse_processor import DepparseProcessor
 from stanza.pipeline.sentiment_processor import SentimentProcessor
 from stanza.pipeline.ner_processor import NERProcessor
-from stanza.resources.common import DEFAULT_MODEL_DIR, DEFAULT_RESOURCES_URL, DEFAULT_RESOURCES_VERSION, ModelSpecification, add_dependencies, add_mwt, download_models, download_resources_json, flatten_processor_list, load_resources_json, logging_level_context, maintain_processor_list, process_pipeline_parameters, sort_processors
+from stanza.resources.common import DEFAULT_MODEL_DIR, DEFAULT_RESOURCES_URL, DEFAULT_RESOURCES_VERSION, ModelSpecification, UnknownModelVersionError, add_dependencies, add_mwt, download_models, download_resources_json, flatten_processor_list, load_resources_json, logging_level_context, maintain_processor_list, process_pipeline_parameters, select_model_version, sort_processors
 from stanza.resources.default_packages import PACKAGES
 from stanza.utils.conll import CoNLL, CoNLLError
 from stanza.utils.helper_func import make_table
@@ -193,7 +193,15 @@ class Pipeline:
                  foundation_cache=None,
                  device=None,
                  allow_unknown_language=False,
+                 model_version=None,
                  **kwargs):
+        """
+        model_version picks an earlier version of the language's models,
+        such as "1.16.0" after updates to "1.16.0.2", from the versions
+        listed in resources.json.  Models in the model directory which
+        don't match that version are replaced by that version's.  To
+        keep several versions of the models, use a separate dir for each.
+        """
         self.lang, self.dir, self.kwargs = lang, dir, kwargs
         if model_dir is not None and dir == DEFAULT_MODEL_DIR:
             self.dir = model_dir
@@ -228,7 +236,10 @@ class Pipeline:
                 if 'alias' in resources[lang]:
                     logger.info(f'"{lang}" is an alias for "{resources[lang]["alias"]}"')
                     lang = resources[lang]['alias']
+                resources = select_model_version(resources, lang, model_version)
                 lang_name = resources[lang]['lang_name'] if 'lang_name' in resources[lang] else ''
+            elif model_version is not None:
+                raise UnknownModelVersionError(lang, model_version, [])
             elif allow_unknown_language:
                 logger.warning("Trying to create pipeline for unsupported language: %s", lang)
                 lang_name = langcode_to_lang(lang)
