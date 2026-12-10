@@ -1203,3 +1203,29 @@ def test_revisions_models_from_different_versions(monkeypatch, fake_config, inpu
     assert selected["default_md5"] == v2["en"]["default_md5"]
     # the parser changed once, so its earlier entry is in exactly one revision
     assert [version for version, revision in v3["en"]["revisions"].items() if "depparse" in revision.get("models", {})] == [RV]
+
+def test_languages_with_only_pretrain_and_charlm(monkeypatch, fake_config, input_dir, output_dir):
+    """
+    A language with only pretrains and charlms gets no packages or default.zip, and isn't required in default_treebanks
+
+    That holds for a --lang or --packages_only run too, where the
+    language is read back from resources.json along with its model_version
+    """
+    write_model(input_dir, "forward_charlm", "bn_oscar_forward_charlm.pt")
+    write_model(input_dir, "backward_charlm", "bn_oscar_backward_charlm.pt")
+    write_model(input_dir, "pretrain", "ps_fasttext157_pretrain.pt")
+    first = run_prepare(monkeypatch, input_dir, output_dir)
+    for lang in ("bn", "ps"):
+        assert first[lang]["model_version"] == RV
+        assert "packages" not in first[lang]
+        assert "default_md5" not in first[lang]
+        assert not (output_dir / lang / "models" / "default.zip").exists()
+    assert sorted(first["bn"]) == ["backward_charlm", "forward_charlm", "lang_name", "model_version"]
+
+    write_model(input_dir, "pos", "en_ewt_charlm_tagger.pt", b"retrained en pos model")
+    second = run_prepare(monkeypatch, input_dir, output_dir, "--lang", "en")
+    assert second["bn"] == first["bn"]
+    assert second["ps"] == first["ps"]
+
+    third = run_prepare(monkeypatch, input_dir, output_dir, "--packages_only")
+    assert third["bn"] == first["bn"]
