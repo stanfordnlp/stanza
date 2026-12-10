@@ -758,3 +758,32 @@ def test_pipeline_model_version_without_downloads(tmp_path):
         with pytest.raises(Exception) as excinfo:
             stanza.Pipeline("english", dir=str(tmp_path), processors="tokenize", download_method=None)
         assert not isinstance(excinfo.value, (common.ModelVersionMismatchError, AssertionError))
+
+def test_download_models_from_different_versions(tmp_path):
+    """
+    An earlier version downloads each model as it was at that version, all from that version's tag
+
+    The parser changes in 1.16.0.1, and the tagger in 1.16.0.2 and
+    1.16.0.3.  The tag of 1.16.0.2 has every file as it was then,
+    including the parser from 1.16.0.1.
+    """
+    files = {name: name.encode() for name in ("tagger-0", "tagger-2", "tagger-3", "parser-0", "parser-1")}
+    md5 = {name: hashlib.md5(contents).hexdigest() for name, contents in files.items()}
+    def version(tagger, parser):
+        return {"pos": {"ewt": {"md5": md5[tagger]}}, "depparse": {"ewt": {"md5": md5[parser]}}}
+    entries = {"1.16.0": version("tagger-0", "parser-0"), "1.16.0.1": version("tagger-0", "parser-1"),
+               "1.16.0.2": version("tagger-2", "parser-1"), "1.16.0.3": version("tagger-3", "parser-1")}
+    versions = list(entries)
+    resources = {"en": dict(entries["1.16.0.3"], model_version="1.16.0.3",
+                            revisions={v: common.revision_changes(entries[v], entries[next_v]) for v, next_v in zip(versions, versions[1:])}),
+                 "url": "https://example.com/stanza-{lang}/v{resources_version}/{filename}"}
+
+    hub = _FakeHub({"https://example.com/stanza-en/v1.16.0.2/pos/ewt.pt": files["tagger-2"],
+                    "https://example.com/stanza-en/v1.16.0.2/depparse/ewt.pt": files["parser-1"]})
+    selected = common.select_model_version(resources, "en", "1.16.0.2")
+    with patch("stanza.resources.common.download_file", side_effect=hub):
+        common.download_models([["pos", "ewt"], ["depparse", "ewt"]], selected, "en", model_dir=str(tmp_path), log_info=False)
+    assert hub.requested == ["https://example.com/stanza-en/v1.16.0.2/pos/ewt.pt",
+                             "https://example.com/stanza-en/v1.16.0.2/depparse/ewt.pt"]
+    assert (tmp_path / "en" / "pos" / "ewt.pt").read_bytes() == files["tagger-2"]
+    assert (tmp_path / "en" / "depparse" / "ewt.pt").read_bytes() == files["parser-1"]
