@@ -688,3 +688,73 @@ def test_pipeline_earlier_model_version(tmp_path):
     with pytest.raises(common.UnknownModelVersionError):
         stanza.Pipeline("qqq", dir=str(tmp_path), processors="tokenize", download_method=None, model_version="1.16.0",
                         allow_unknown_language=True)
+
+def _offline_resources(tmp_path, old_tok_contents):
+    """
+    _versioned_resources with a real md5 for the 1.16.0 tokenizer, written to tmp_path/resources.json
+    """
+    resources = _versioned_resources("a" * 32, "b" * 32)
+    resources["en"]["revisions"]["1.16.0"]["models"]["tokenize"]["old_tok"]["md5"] = hashlib.md5(old_tok_contents).hexdigest()
+    with open(tmp_path / "resources.json", "w") as fout:
+        json.dump(resources, fout)
+    return resources
+
+def test_check_model_files(tmp_path):
+    old_tok = b"old tokenizer"
+    resources = common.select_model_version(_offline_resources(tmp_path, old_tok), "en", "1.16.0")
+    download_list = [["tokenize", "old_tok"]]
+
+    with pytest.raises(common.ModelVersionMismatchError, match="en/tokenize/old_tok.pt: missing"):
+        common.check_model_files(download_list, resources, "en", str(tmp_path), "1.16.0")
+
+    (tmp_path / "en" / "tokenize").mkdir(parents=True)
+    (tmp_path / "en" / "tokenize" / "old_tok.pt").write_bytes(b"some other version")
+    with pytest.raises(common.ModelVersionMismatchError, match="en/tokenize/old_tok.pt: md5 .*, but version 1.16.0 has"):
+        common.check_model_files(download_list, resources, "en", str(tmp_path), "1.16.0")
+
+    (tmp_path / "en" / "tokenize" / "old_tok.pt").write_bytes(old_tok)
+    common.check_model_files(download_list, resources, "en", str(tmp_path), "1.16.0")
+
+    with pytest.raises(common.ModelVersionMismatchError, match="en/tokenize/new_tok.pt: not a model of version 1.16.0"):
+        common.check_model_files([["tokenize", "new_tok"]], resources, "en", str(tmp_path), "1.16.0")
+
+def test_check_model_files_alternate_md5(tmp_path):
+    """
+    A file which only matches a model's alternate_md5 is from a different version, so it doesn't count
+    """
+    previous = b"previous tokenizer"
+    resources = {"en": {"model_version": "1.16.0.1",
+                        "tokenize": {"tok": {"md5": "2" * 32, "alternate_md5": hashlib.md5(previous).hexdigest()}}}}
+    (tmp_path / "en" / "tokenize").mkdir(parents=True)
+    (tmp_path / "en" / "tokenize" / "tok.pt").write_bytes(previous)
+    with pytest.raises(common.ModelVersionMismatchError):
+        common.check_model_files([["tokenize", "tok"]], resources, "en", str(tmp_path), "1.16.0.1")
+
+def test_pipeline_model_version_without_downloads(tmp_path):
+    """
+    With download_method=None, a requested model_version is checked against the models on disk, and nothing is downloaded
+    """
+    old_tok = b"old tokenizer"
+    _offline_resources(tmp_path, old_tok)
+    def no_downloads(*args, **kwargs):
+        raise AssertionError("download_models should not be called with download_method=None")
+
+    with patch("stanza.pipeline.core.download_models", side_effect=no_downloads):
+        # the wrong tokenizer on disk: a clear error, not a silent run with other models
+        (tmp_path / "en" / "tokenize").mkdir(parents=True)
+        (tmp_path / "en" / "tokenize" / "old_tok.pt").write_bytes(b"some other version")
+        with pytest.raises(common.ModelVersionMismatchError, match="not model_version 1.16.0 of en"):
+            stanza.Pipeline("english", dir=str(tmp_path), processors="tokenize", download_method=None, model_version="1.16.0")
+
+        # the right tokenizer: the check passes, and the Pipeline goes on to load it
+        # loading these fake models fails, but not because of the version
+        (tmp_path / "en" / "tokenize" / "old_tok.pt").write_bytes(old_tok)
+        with pytest.raises(Exception) as excinfo:
+            stanza.Pipeline("english", dir=str(tmp_path), processors="tokenize", download_method=None, model_version="1.16.0")
+        assert not isinstance(excinfo.value, (common.ModelVersionMismatchError, AssertionError))
+
+        # without a model_version, download_method=None checks nothing
+        (tmp_path / "en" / "tokenize" / "old_tok.pt").write_bytes(b"some other version")
+        with pytest.raises(Exception) as excinfo:
+            stanza.Pipeline("english", dir=str(tmp_path), processors="tokenize", download_method=None)
+        assert not isinstance(excinfo.value, (common.ModelVersionMismatchError, AssertionError))

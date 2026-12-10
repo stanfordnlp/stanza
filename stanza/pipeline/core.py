@@ -29,7 +29,7 @@ from stanza.pipeline.coref_processor import CorefProcessor
 from stanza.pipeline.depparse_processor import DepparseProcessor
 from stanza.pipeline.sentiment_processor import SentimentProcessor
 from stanza.pipeline.ner_processor import NERProcessor
-from stanza.resources.common import DEFAULT_MODEL_DIR, DEFAULT_RESOURCES_URL, DEFAULT_RESOURCES_VERSION, ModelSpecification, UnknownModelVersionError, add_dependencies, add_mwt, download_models, download_resources_json, flatten_processor_list, load_resources_json, logging_level_context, maintain_processor_list, process_pipeline_parameters, select_model_version, sort_processors
+from stanza.resources.common import DEFAULT_MODEL_DIR, DEFAULT_RESOURCES_URL, DEFAULT_RESOURCES_VERSION, ModelSpecification, UnknownModelVersionError, add_dependencies, add_mwt, check_model_files, download_models, download_resources_json, flatten_processor_list, load_resources_json, logging_level_context, maintain_processor_list, process_pipeline_parameters, select_model_version, sort_processors
 from stanza.resources.default_packages import PACKAGES
 from stanza.utils.conll import CoNLL, CoNLLError
 from stanza.utils.helper_func import make_table
@@ -199,8 +199,11 @@ class Pipeline:
         model_version picks an earlier version of the language's models,
         such as "1.16.0" after updates to "1.16.0.2", from the versions
         listed in resources.json.  Models in the model directory which
-        don't match that version are replaced by that version's.  To
-        keep several versions of the models, use a separate dir for each.
+        don't match that version are replaced by that version's.  With
+        download_method=None, nothing is downloaded, and instead the
+        models must already be that version, or ModelVersionMismatchError
+        is raised.  To keep several versions of the models, use a
+        separate dir for each.
         """
         self.lang, self.dir, self.kwargs = lang, dir, kwargs
         if model_dir is not None and dir == DEFAULT_MODEL_DIR:
@@ -251,21 +254,26 @@ class Pipeline:
             if lang in resources:
                 self.load_list = maintain_processor_list(resources, lang, package, processors, maybe_add_mwt=(not kwargs.get("tokenize_pretokenized")))
                 self.load_list = add_dependencies(resources, lang, self.load_list)
-                if self.download_method is not DownloadMethod.NONE:
+                if self.download_method is not DownloadMethod.NONE or model_version is not None:
                     # skip processors which aren't downloaded from our collection
                     download_list = [x for x in self.load_list if x[0] in resources.get(lang, {})]
                     # skip variants
                     download_list = filter_variants(download_list)
                     # gather up the model list...
                     download_list = flatten_processor_list(download_list)
-                    # download_models will skip models we already have
-                    download_models(download_list,
-                                    resources=resources,
-                                    lang=lang,
-                                    model_dir=self.dir,
-                                    resources_version=resources_version,
-                                    proxies=proxies,
-                                    log_info=False)
+                    if self.download_method is DownloadMethod.NONE:
+                        # nothing can be downloaded, such as without network access,
+                        # so the models on disk must already be the requested version
+                        check_model_files(download_list, resources, lang, self.dir, model_version)
+                    else:
+                        # download_models will skip models we already have
+                        download_models(download_list,
+                                        resources=resources,
+                                        lang=lang,
+                                        model_dir=self.dir,
+                                        resources_version=resources_version,
+                                        proxies=proxies,
+                                        log_info=False)
             elif allow_unknown_language:
                 self.load_list = [(proc, [ModelSpecification(processor=proc, package='default', dependencies=None)])
                                   for proc in list(processors.keys())]
