@@ -941,6 +941,46 @@ def request_versioned_file(url, resources, lang, resources_version, filename, pa
             alternate_md5=alternate_md5,
         )
 
+class ModelVersionMismatchError(ValueError):
+    """
+    The models on disk are not the requested model version, and downloading them was turned off
+    """
+    def __init__(self, lang, model_version, model_dir, problems):
+        lines = "\n".join(f"  {path}: {problem}" for path, problem in problems)
+        super().__init__(f"download_method=None, so no models were downloaded, but these models in {model_dir} "
+                         f"are not model_version {model_version} of {lang}:\n{lines}\n"
+                         f"Download that version first, with a Pipeline or stanza.download() using model_version={model_version!r} "
+                         f"and a download_method other than None")
+        self.problems = problems
+
+def check_model_files(download_list, resources, lang, model_dir, model_version):
+    """
+    Check that each model in download_list is on disk with exactly its md5 in resources, without downloading anything
+
+    The md5 must be the model's own, not its alternate_md5, since a
+    file which only matches that is from a different model version.
+
+    Raises ModelVersionMismatchError listing every model which is missing or different
+    """
+    check_resource_name(lang, "language")
+    problems = []
+    for key, value in download_list:
+        check_resource_name(key, "processor")
+        check_resource_name(value, f"{key} package")
+        path = os.path.join(model_dir, lang, key, f'{value}.pt')
+        relative_path = os.path.join(lang, key, f'{value}.pt')
+        expected = resources.get(lang, {}).get(key, {}).get(value, {}).get('md5')
+        if expected is None:
+            problems.append((relative_path, f"not a model of version {model_version}"))
+        elif not os.path.exists(path):
+            problems.append((relative_path, "missing"))
+        else:
+            actual = get_md5(path)
+            if actual != expected:
+                problems.append((relative_path, f"md5 {actual}, but version {model_version} has {expected}"))
+    if problems:
+        raise ModelVersionMismatchError(lang, model_version, model_dir, problems)
+
 def download_models(download_list,
                     resources,
                     lang,
