@@ -327,7 +327,7 @@ def sort_processors(processor_list):
             if processor[0] == item[0]:
                 break
         else:
-            sorted_list.append(item)
+            sorted_list.append(processor)
     return sorted_list
 
 def add_mwt(processors, resources, lang):

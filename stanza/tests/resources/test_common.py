@@ -241,6 +241,19 @@ def test_process_pipeline_parameters():
         assert processors == {"tokenize": "ewt", "pos": "ewt"}
         assert package == None
 
+def test_sort_processors_preserves_nonstandard_processors():
+    processors = [
+        ("forward_charlm", ["forward_charlm_model"]),
+        ("tokenize", ["tokenizer_model"]),
+        ("pretrain", ["pretrain_model"]),
+    ]
+
+    assert common.sort_processors(processors) == [
+        ("tokenize", ["tokenizer_model"]),
+        ("forward_charlm", ["forward_charlm_model"]),
+        ("pretrain", ["pretrain_model"]),
+    ]
+
 def test_language_resources():
     resources = common.load_resources_json(TEST_MODELS_DIR)
 
