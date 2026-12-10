@@ -1173,3 +1173,33 @@ def test_lemma_classifier_no_charlm_resources(monkeypatch, fake_config, input_di
     resources = run_prepare(monkeypatch, input_dir, output_dir)
     assert resources["fr"]["lemma"]["gsd_nocharlm"]["dependencies"] == [{'model': 'pretrain', 'package': 'conll17'}]
     assert "dependencies" not in resources["en"]["lemma"]["ewt_nocharlm"]
+
+def test_revisions_models_from_different_versions(monkeypatch, fake_config, input_dir, output_dir, published_path):
+    """
+    An earlier version gets each model as it was at that version, even when the models last changed in different versions
+
+    The parser changes in RV.1, and the tagger in RV.2 and RV.3.
+    Asking for RV.2 gets the RV.2 tagger, not the newer RV.3 one, and
+    the RV.1 parser, which is still the current one.
+    """
+    run_prepare(monkeypatch, input_dir, output_dir)
+    publish(output_dir, published_path)
+    write_model(input_dir, "depparse", "en_ewt_charlm_parser.pt", b"parser from 1")
+    v1 = run_published(monkeypatch, input_dir, output_dir, published_path)
+    publish(output_dir, published_path)
+    write_model(input_dir, "pos", "en_ewt_charlm_tagger.pt", b"tagger from 2")
+    v2 = run_published(monkeypatch, input_dir, output_dir, published_path)
+    publish(output_dir, published_path)
+    write_model(input_dir, "pos", "en_ewt_charlm_tagger.pt", b"tagger from 3")
+    v3 = run_published(monkeypatch, input_dir, output_dir, published_path)
+    assert v3["en"]["model_version"] == RV + ".3"
+
+    resources = common.load_resources_json(str(output_dir))
+    selected = common.select_model_version(resources, "en", RV + ".2")["en"]
+    assert selected["pos"]["ewt_charlm"]["md5"] == v2["en"]["pos"]["ewt_charlm"]["md5"]
+    assert selected["pos"]["ewt_charlm"]["md5"] != v3["en"]["pos"]["ewt_charlm"]["md5"]
+    assert selected["depparse"]["ewt_charlm"]["md5"] == v1["en"]["depparse"]["ewt_charlm"]["md5"]
+    assert selected["depparse"]["ewt_charlm"]["md5"] == v3["en"]["depparse"]["ewt_charlm"]["md5"]
+    assert selected["default_md5"] == v2["en"]["default_md5"]
+    # the parser changed once, so its earlier entry is in exactly one revision
+    assert [version for version, revision in v3["en"]["revisions"].items() if "depparse" in revision.get("models", {})] == [RV]
