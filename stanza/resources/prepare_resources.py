@@ -716,17 +716,24 @@ def get_default_depparse_package(lang, ud_package, known_resources):
     # this will probably cause a problem when there is no model of this name
     return ud_package + "_nocharlm"
 
+# a language with only these, such as a charlm used by a model of another language,
+# gets no packages or default.zip and doesn't need an entry in default_treebanks
+SUPPORT_PROCESSORS = ("pretrain", "forward_charlm", "backward_charlm")
+
 def is_packaged_language(resources, lang):
     """
     Whether this entry in resources is a language which gets packages and a default.zip
 
-    url, alias, and lang_name are checked in case we are rerunning on an already built resources.json
+    url and alias entries are skipped in case we are rerunning on an
+    already built resources.json.  A language is packaged if it has
+    any models other than pretrains and charlms, whatever other fields
+    its entry has, such as lang_name or model_version.
     """
     if lang == 'url':
         return False
     if 'alias' in resources[lang]:
         return False
-    if all(k in ("backward_charlm", "forward_charlm", "pretrain", "lang_name") for k in resources[lang].keys()):
+    if not any(key in PROCESSORS and key not in SUPPORT_PROCESSORS for key in resources[lang]):
         return False
     if lang in allowed_empty_languages and lang not in default_treebanks:
         return False
