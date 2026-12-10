@@ -3,6 +3,7 @@ Common utilities for Stanza resources.
 """
 
 from contextlib import contextmanager
+import copy
 from collections import defaultdict, namedtuple
 import errno
 import hashlib
@@ -65,10 +66,11 @@ class UnsafeResourceNameError(ValueError):
     """
     A language, processor or package name which is not safe to use as a directory or file name
     """
-    def __init__(self, description, name, source=None):
+    NAME_RULE = "names of languages, processors and packages may only contain letters, digits, _ and -, and must not start with -"
+
+    def __init__(self, description, name, source=None, rule=NAME_RULE):
         where = f" in {source}" if source else ""
-        super().__init__(f"Refusing to use {description} {name!r}{where}: names of languages, processors and packages "
-                         f"may only contain letters, digits, _ and -, and must not start with -")
+        super().__init__(f"Refusing to use {description} {name!r}{where}: {rule}")
         self.name = name
 
 # Language, processor and package names become directory and file names
@@ -84,6 +86,23 @@ def check_resource_name(name, description, source=None):
     """
     if not isinstance(name, str) or SAFE_NAME_RE.fullmatch(name) is None:
         raise UnsafeResourceNameError(description, name, source)
+
+# keys of a language's entry in resources.json
+MODEL_VERSION = 'model_version'
+ALTERNATE_MODEL_VERSION = 'alternate_model_version'
+REVISIONS = 'revisions'
+
+MODEL_VERSION_RE = re.compile(r"[0-9]+(\.[0-9]+)*")
+
+def check_model_version(model_version, description, source=None):
+    """
+    Raise UnsafeResourceNameError unless model_version is numbers separated by dots, such as 1.16.0.2
+
+    Model versions become part of the download url, as the tag of the language's models
+    """
+    if not isinstance(model_version, str) or MODEL_VERSION_RE.fullmatch(model_version) is None:
+        raise UnsafeResourceNameError(description, model_version, source,
+                                      rule="model versions must be numbers separated by dots, such as 1.16.0.2")
 
 def _check_processor_packages(processors, description, source):
     """
@@ -126,30 +145,211 @@ def validate_resources(resources, source=None):
         if 'alias' in lang_resources:
             check_resource_name(lang_resources['alias'], f"alias of {lang}", source)
             continue
-        for key, value in lang_resources.items():
-            if not isinstance(value, dict):
-                # such as default_md5 or lang_name
-                continue
-            check_resource_name(key, f"processor of {lang}", source)
-            if key == PACKAGES:
-                for package_name, processors in value.items():
-                    check_resource_name(package_name, f"package name of {lang}", source)
-                    _check_processor_packages(processors, f"{lang} package {package_name}", source)
-            elif key == 'default_processors':
-                _check_processor_packages(value, f"{lang} default_processors", source)
+        _validate_language(lang, lang_resources, source)
+
+def _validate_model_map(description, models, source):
+    """
+    Check a dict of package -> model entry, the models of one processor
+
+    An entry can be None, which in a revision means the model doesn't exist in that version
+    """
+    if not isinstance(models, dict):
+        raise UnsafeResourceNameError(description, models, source)
+    for package, entry in models.items():
+        check_resource_name(package, f"{description} package", source)
+        if not isinstance(entry, dict):
+            continue
+        dependencies = entry.get('dependencies', [])
+        if not isinstance(dependencies, list):
+            raise UnsafeResourceNameError(f"dependencies of {description} {package}", dependencies, source)
+        for dependency in dependencies:
+            if not isinstance(dependency, dict):
+                raise UnsafeResourceNameError(f"dependency of {description} {package}", dependency, source)
+            check_resource_name(dependency.get('model'), f"dependency processor of {description} {package}", source)
+            check_resource_name(dependency.get('package'), f"dependency package of {description} {package}", source)
+
+def _validate_revision(lang, model_version, revision, source):
+    """
+    Check the names in one revision: the changes which turn the next version's entry into this version's
+    """
+    description = f"{lang} revision {model_version}"
+    check_model_version(model_version, f"revision of {lang}", source)
+    if not isinstance(revision, dict) or not set(revision) <= {REVISION_MODELS, REVISION_FIELDS}:
+        raise UnsafeResourceNameError(description, revision, source)
+    models = revision.get(REVISION_MODELS, {})
+    if not isinstance(models, dict):
+        raise UnsafeResourceNameError(f"models of {description}", models, source)
+    for processor, processor_models in models.items():
+        check_resource_name(processor, f"processor of {description}", source)
+        _validate_model_map(f"{description} {processor}", processor_models, source)
+    fields = revision.get(REVISION_FIELDS, {})
+    if not isinstance(fields, dict):
+        raise UnsafeResourceNameError(f"fields of {description}", fields, source)
+    # the fields replace those of the language's entry, so they are checked the same way
+    _validate_language(description, {key: value for key, value in fields.items() if value is not None}, source, allow_revisions=False)
+
+def _validate_language(lang, lang_resources, source, allow_revisions=True):
+    """
+    Check the names in one language's entry of resources.json
+    """
+    for key, value in lang_resources.items():
+        if key in (MODEL_VERSION, ALTERNATE_MODEL_VERSION):
+            check_model_version(value, f"{key} of {lang}", source)
+            continue
+        if not isinstance(value, dict):
+            # such as default_md5 or lang_name
+            continue
+        check_resource_name(key, f"processor of {lang}", source)
+        if key == REVISIONS and allow_revisions:
+            for model_version, revision in value.items():
+                _validate_revision(lang, model_version, revision, source)
+        elif key == PACKAGES:
+            for package_name, processors in value.items():
+                check_resource_name(package_name, f"package name of {lang}", source)
+                _check_processor_packages(processors, f"{lang} package {package_name}", source)
+        elif key == 'default_processors':
+            _check_processor_packages(value, f"{lang} default_processors", source)
+        else:
+            _validate_model_map(f"{lang} {key}", value, source)
+
+# a revision has the models and the other fields which changed between that version and the next
+REVISION_MODELS = 'models'
+REVISION_FIELDS = 'fields'
+# parts of a language's entry which describe its versions, not the models of one version
+VERSION_KEYS = (MODEL_VERSION, ALTERNATE_MODEL_VERSION, 'alternate_default_md5', REVISIONS)
+# fields which don't belong to any one model version, such as the language's name
+UNVERSIONED_FIELDS = ('lang_name',)
+
+def _is_model_map(key, value):
+    return isinstance(value, dict) and key not in (PACKAGES, 'default_processors')
+
+def version_entry(lang_resources):
+    """
+    A copy of a language's entry with only the models and fields of its current version
+
+    The model_version, the fallbacks and the revisions are left out
+    """
+    entry = {}
+    for key, value in lang_resources.items():
+        if key in VERSION_KEYS:
+            continue
+        if _is_model_map(key, value):
+            value = {package: ({k: v for k, v in model.items() if k != 'alternate_md5'} if isinstance(model, dict) else model)
+                     for package, model in value.items()}
+        entry[key] = copy.deepcopy(value)
+    return entry
+
+def revision_changes(entry, next_entry):
+    """
+    The revision which turns next_entry back into entry, both as returned by version_entry
+
+    Only the models and fields which differ are included.  A model or
+    field which entry doesn't have is None.
+    """
+    models = {}
+    fields = {}
+    for key in list(entry) + [key for key in next_entry if key not in entry]:
+        if key in UNVERSIONED_FIELDS:
+            continue
+        value, next_value = entry.get(key), next_entry.get(key)
+        if _is_model_map(key, value) or _is_model_map(key, next_value):
+            value, next_value = value or {}, next_value or {}
+            for package in list(value) + [package for package in next_value if package not in value]:
+                if value.get(package) != next_value.get(package):
+                    models.setdefault(key, {})[package] = copy.deepcopy(value.get(package))
+        elif value != next_value:
+            fields[key] = copy.deepcopy(value)
+    revision = {}
+    if models:
+        revision[REVISION_MODELS] = models
+    if fields:
+        revision[REVISION_FIELDS] = fields
+    return revision
+
+def apply_revision(entry, revision):
+    """
+    Turn a version's entry into the previous version's entry by applying that version's revision
+    """
+    entry = copy.deepcopy(entry)
+    for processor, models in revision.get(REVISION_MODELS, {}).items():
+        processor_models = entry.setdefault(processor, {})
+        for package, model in models.items():
+            if model is None:
+                processor_models.pop(package, None)
             else:
-                for package, entry in value.items():
-                    check_resource_name(package, f"{lang} {key} package", source)
-                    if not isinstance(entry, dict):
-                        continue
-                    dependencies = entry.get('dependencies', [])
-                    if not isinstance(dependencies, list):
-                        raise UnsafeResourceNameError(f"dependencies of {lang} {key} {package}", dependencies, source)
-                    for dependency in dependencies:
-                        if not isinstance(dependency, dict):
-                            raise UnsafeResourceNameError(f"dependency of {lang} {key} {package}", dependency, source)
-                        check_resource_name(dependency.get('model'), f"dependency processor of {lang} {key} {package}", source)
-                        check_resource_name(dependency.get('package'), f"dependency package of {lang} {key} {package}", source)
+                processor_models[package] = copy.deepcopy(model)
+        if not processor_models:
+            del entry[processor]
+    for key, value in revision.get(REVISION_FIELDS, {}).items():
+        if value is None:
+            entry.pop(key, None)
+        else:
+            entry[key] = copy.deepcopy(value)
+    return entry
+
+def _version_key(model_version):
+    return [int(part) for part in model_version.split(".")]
+
+class UnknownModelVersionError(ValueError):
+    def __init__(self, lang, model_version, available):
+        if available:
+            message = f"Language {lang} has no model version {model_version}.  Available versions: {', '.join(available)}"
+        else:
+            message = f"Language {lang} has no model versions in this resources.json, so model_version={model_version} can't be used"
+        super().__init__(message)
+        self.model_version = model_version
+        self.available = available
+
+def available_model_versions(lang_resources):
+    """
+    The model versions of a language which can be downloaded: the current one and every earlier revision, oldest first
+    """
+    if MODEL_VERSION not in lang_resources:
+        return []
+    versions = list(lang_resources.get(REVISIONS, {})) + [lang_resources[MODEL_VERSION]]
+    return sorted(set(versions), key=_version_key)
+
+def model_version_entry(lang_resources, model_version):
+    """
+    The language's entry as it was at an earlier model version
+
+    Each revision has the changes from the following version, so the
+    revisions are applied from the newest back to model_version.
+    Models which didn't change since model_version are taken from the
+    current entry.
+    """
+    revisions = lang_resources.get(REVISIONS, {})
+    entry = version_entry(lang_resources)
+    for revision_version in sorted(revisions, key=_version_key, reverse=True):
+        if _version_key(revision_version) < _version_key(model_version):
+            break
+        entry = apply_revision(entry, revisions[revision_version])
+    entry[MODEL_VERSION] = model_version
+    if 'lang_name' in lang_resources:
+        entry['lang_name'] = lang_resources['lang_name']
+    return entry
+
+def select_model_version(resources, lang, model_version):
+    """
+    Return resources with lang's entry replaced by its entry at an earlier model version
+
+    resources is not changed.  With model_version None, or the current
+    model version, resources is returned as it is.  The earlier entry
+    becomes the language's entry, so the downloads, dependencies and
+    default packages all come from that version.
+
+    Raises UnknownModelVersionError if the language has no such version
+    """
+    if model_version is None:
+        return resources
+    lang_resources = resources[lang]
+    if model_version == lang_resources.get(MODEL_VERSION):
+        return resources
+    if MODEL_VERSION not in lang_resources or model_version not in lang_resources.get(REVISIONS, {}):
+        raise UnknownModelVersionError(lang, model_version, available_model_versions(lang_resources))
+    resources = dict(resources)
+    resources[lang] = model_version_entry(lang_resources, model_version)
+    return resources
 
 ModelSpecification = namedtuple('ModelSpecification', ['processor', 'package', 'dependencies'])
 
@@ -806,8 +1006,16 @@ def download(
         resources_version=DEFAULT_RESOURCES_VERSION,
         model_url=DEFAULT_MODEL_URL,
         proxies=None,
-        download_json=True
+        download_json=True,
+        model_version=None
     ):
+    """
+    Download the models for a language
+
+    model_version picks an earlier version of the language's models,
+    such as "1.16.0" after updates to "1.16.0.2", from the versions
+    listed in resources.json.  By default, the current version is used.
+    """
 
     # Temporarily adjust the log level for the duration of the download,
     # then restore it automatically.  If the caller passed neither argument
@@ -832,6 +1040,7 @@ def download(
             lang = resources[lang]['alias']
         # lang is the directory default.zip is downloaded to and extracted in
         check_resource_name(lang, "language")
+        resources = select_model_version(resources, lang, model_version)
         lang_name = resources.get(lang, {}).get('lang_name', lang)
         url = expand_model_url(resources, model_url)
 

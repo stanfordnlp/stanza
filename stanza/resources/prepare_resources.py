@@ -47,7 +47,10 @@ users currently download, given by --published_resources:
   - a language with any file added, removed or changed gets the next
     version, such as 1.16.0.1 after 1.16.0.  The published version is
     kept as alternate_model_version, and the published md5 of each
-    changed file as alternate_md5 (alternate_default_md5 for default.zip)
+    changed file as alternate_md5 (alternate_default_md5 for default.zip).
+    The models and fields which changed are also added to the
+    language's revisions, so that users can download any earlier
+    version: stanza.download("ja", model_version="1.16.0")
 
 Rebuilding before publishing doesn't bump the version again, since
 the comparison is always with what is published.  The download code
@@ -70,6 +73,7 @@ With --lang, only those languages are cleared.
 import argparse
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor, as_completed
+import copy
 import json
 import os
 from pathlib import Path
@@ -85,7 +89,7 @@ import requests
 
 from stanza import __resources_version__
 from stanza.models.common.constant import lcode2lang, two_to_three_letters, three_to_two_letters, extra_lcode_to_lang
-from stanza.resources.common import STANZA_RESOURCES_GITHUB, UnsafeResourceNameError, _is_within_directory, check_resource_name, validate_resources
+from stanza.resources.common import ALTERNATE_MODEL_VERSION, MODEL_VERSION, REVISIONS, STANZA_RESOURCES_GITHUB, UnsafeResourceNameError, _is_within_directory, check_resource_name, revision_changes, validate_resources, version_entry
 from stanza.resources.default_packages import PACKAGES, TRANSFORMERS, TRANSFORMER_NICKNAMES
 from stanza.resources.default_packages import *
 from stanza.utils.datasets.prepare_lemma_classifier import DATASET_MAPPING as LEMMA_CLASSIFIER_DATASETS
@@ -1258,8 +1262,6 @@ def report_unexpected_models(model_files, resources, output_dir):
 ALTERNATE_MD5 = 'alternate_md5'
 DEFAULT_MD5 = 'default_md5'
 ALTERNATE_DEFAULT_MD5 = 'alternate_default_md5'
-MODEL_VERSION = 'model_version'
-ALTERNATE_MODEL_VERSION = 'alternate_model_version'
 
 # written to the output directory: one line per language whose model_version needs a tag on HuggingFace
 TAGS_FILE = 'model_versions_to_tag.tsv'
@@ -1397,6 +1399,12 @@ def assign_model_versions(resources, published, langs, resources_version, keep_f
     The fallbacks let the download code use the published version if
     the new version's tag doesn't exist on HuggingFace yet.
 
+    Each language also keeps revisions, keyed by version, so users can
+    ask for an earlier version of a language's models.  The revision of
+    a version has only the models and fields which changed in the
+    version after it.  A new version adds one revision, the changes
+    from the published version, and keeps the published revisions.
+
     Returns a list of (lang, old version, new version, number of files changed) for the languages which got a new version
     """
     published = published_languages(published)
@@ -1412,8 +1420,11 @@ def assign_model_versions(resources, published, langs, resources_version, keep_f
         published_version = published_lang[MODEL_VERSION]
         new_files = language_files(lang_resources)
         old_files = language_files(published_lang)
+        published_revisions = copy.deepcopy(published_lang.get(REVISIONS, {}))
         if new_files == old_files:
             lang_resources[MODEL_VERSION] = published_version
+            if published_revisions:
+                lang_resources[REVISIONS] = published_revisions
             if keep_fallbacks:
                 if ALTERNATE_MODEL_VERSION in published_lang:
                     lang_resources[ALTERNATE_MODEL_VERSION] = published_lang[ALTERNATE_MODEL_VERSION]
@@ -1427,6 +1438,8 @@ def assign_model_versions(resources, published, langs, resources_version, keep_f
             continue
 
         lang_resources[MODEL_VERSION] = next_model_version(published_version, resources_version)
+        published_revisions[published_version] = revision_changes(version_entry(published_lang), version_entry(lang_resources))
+        lang_resources[REVISIONS] = published_revisions
         num_changed = sum(1 for key in set(new_files) | set(old_files) if new_files.get(key) != old_files.get(key))
         updated.append((lang, published_version, lang_resources[MODEL_VERSION], num_changed))
         if not keep_fallbacks:

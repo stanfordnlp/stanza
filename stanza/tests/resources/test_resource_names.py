@@ -136,3 +136,52 @@ def test_pipeline_rejects_unsafe_resources(tmp_path):
     _write_resources(str(tmp_path), {"english": {"alias": "../../site-packages"}})
     with pytest.raises(common.UnsafeResourceNameError, match="alias of english"):
         stanza.Pipeline("english", dir=str(tmp_path), download_method=None)
+
+@pytest.mark.parametrize("version", ["1.16.0", "1.16.0.12", "2"])
+def test_check_model_version_accepts(version):
+    common.check_model_version(version, "test")
+
+@pytest.mark.parametrize("version", ["", "1.16.0.", ".1", "1..2", "v1.16.0", "1.16.0/../x", "../1", "1.16.0\n", None, 1.16])
+def test_check_model_version_rejects(version):
+    with pytest.raises(common.UnsafeResourceNameError, match="model versions must be numbers separated by dots"):
+        common.check_model_version(version, "test")
+
+def _revision_resources(revision):
+    return {"en": {"model_version": "1.16.0.1", "default_md5": "0" * 32,
+                   "ner": {"ontonotes": {"md5": "0" * 32}},
+                   "revisions": revision}}
+
+def test_load_resources_json_accepts_revisions(tmp_path):
+    resources = _revision_resources({"1.16.0": {"models": {"ner": {"ontonotes": {"md5": "1" * 32}, "added_later": None}},
+                                                "fields": {"default_md5": "1" * 32,
+                                                           "packages": {"default": {"ner": "ontonotes"}},
+                                                           "removed_field": None}}})
+    _write_resources(str(tmp_path), resources)
+    assert common.load_resources_json(str(tmp_path)) == resources
+
+@pytest.mark.parametrize("revision, message", [
+    # an earlier version's models and fields become the language's entry when selected, so their names are checked the same way
+    ({"1.16.0": {"models": {"ner": {"../../evil": {"md5": "0" * 32}}}}}, "en revision 1.16.0 ner package"),
+    ({"1.16.0": {"models": {"pos": {"ewt": {"md5": "0" * 32, "dependencies": [{"model": "pretrain", "package": "/tmp/x"}]}}}}},
+     "dependency package of en revision 1.16.0 pos ewt"),
+    ({"1.16.0": {"models": {"../pos": {}}}}, "processor of en revision 1.16.0"),
+    ({"1.16.0": {"models": {"ner": "not models"}}}, "en revision 1.16.0 ner"),
+    ({"1.16.0": {"fields": {"packages": {"default": {"ner": "../x"}}}}}, "ner package in en revision 1.16.0 package default"),
+    ({"1.16.0": {"fields": {"ner": {"../x": {"md5": "0" * 32}}}}}, "en revision 1.16.0 ner package"),
+    ({"../x": {}}, "revision of en"),
+    ({"1.16.0": "not a revision"}, "en revision 1.16.0"),
+    ({"1.16.0": {"something_else": {}}}, "en revision 1.16.0"),
+    # revisions are only one level deep
+    ({"1.16.0": {"fields": {"revisions": {"1.15.0": {}}}}}, "en revision 1.16.0 revisions package"),
+])
+def test_load_resources_json_rejects_unsafe_revision(tmp_path, revision, message):
+    _write_resources(str(tmp_path), _revision_resources(revision))
+    with pytest.raises(common.UnsafeResourceNameError, match=message):
+        common.load_resources_json(str(tmp_path))
+
+def test_load_resources_json_rejects_unsafe_model_version(tmp_path):
+    resources = _revision_resources({})
+    resources["en"]["alternate_model_version"] = "1.16.0/../../x"
+    _write_resources(str(tmp_path), resources)
+    with pytest.raises(common.UnsafeResourceNameError, match="alternate_model_version of en"):
+        common.load_resources_json(str(tmp_path))

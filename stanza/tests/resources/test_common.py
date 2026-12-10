@@ -562,3 +562,129 @@ def test_download_models_unknown_model(tmp_path):
     resources = {"en": {"model_version": "1.16.0", "pos": {}}, "url": "https://example.com/{lang}/v{resources_version}/{filename}"}
     with pytest.raises(ValueError, match="Cannot find the following processor and model name combination: pos, ewt_charlm"):
         common.download_models([["pos", "ewt_charlm"]], resources, "en", model_dir=str(tmp_path), log_info=False)
+
+
+def _english_version(tokenizer, tokenizer_md5, default_md5):
+    return {"lang_name": "English", "default_md5": default_md5,
+            "tokenize": {tokenizer: {"md5": tokenizer_md5}},
+            "pretrain": {"conll17": {"md5": "9" * 32}},
+            "packages": {"default": {"tokenize": tokenizer}}}
+
+def _versioned_resources(old_md5, new_md5):
+    """
+    English at model version 1.16.0.2, with revisions back to 1.16.0
+
+    Each version has its own tokenizer and default.zip.  The pretrain
+    never changes, so it is in no revision.
+    """
+    old = _english_version("old_tok", "1" * 32, old_md5)
+    mid = _english_version("mid_tok", "3" * 32, "3" * 32)
+    new = _english_version("new_tok", "2" * 32, new_md5)
+    en = dict(new, model_version="1.16.0.2",
+              revisions={"1.16.0.1": common.revision_changes(mid, new),
+                         "1.16.0": common.revision_changes(old, mid)})
+    return {"english": {"alias": "en"}, "en": en,
+            "url": "https://example.com/stanza-{lang}/v{resources_version}/{filename}"}
+
+def test_revision_changes():
+    """
+    A revision has only what changed, with None for anything the earlier version didn't have
+    """
+    old = _english_version("old_tok", "1" * 32, "a" * 32)
+    new = _english_version("new_tok", "2" * 32, "b" * 32)
+    new["ner"] = {"ontonotes": {"md5": "4" * 32}}
+    revision = common.revision_changes(old, new)
+    assert revision == {"models": {"tokenize": {"old_tok": {"md5": "1" * 32}, "new_tok": None},
+                                   "ner": {"ontonotes": None}},
+                        "fields": {"default_md5": "a" * 32,
+                                   "packages": {"default": {"tokenize": "old_tok"}}}}
+    assert common.apply_revision(new, revision) == old
+    assert common.revision_changes(new, new) == {}
+    # the language's name belongs to no version
+    assert common.revision_changes(dict(old, lang_name="Old English"), old) == {}
+
+def test_select_model_version():
+    resources = _versioned_resources("a" * 32, "b" * 32)
+    assert common.select_model_version(resources, "en", None) is resources
+    assert common.select_model_version(resources, "en", "1.16.0.2") is resources
+
+    for version, tokenizer, default_md5 in (("1.16.0", "old_tok", "a" * 32), ("1.16.0.1", "mid_tok", "3" * 32)):
+        selected = common.select_model_version(resources, "en", version)
+        assert selected["en"]["model_version"] == version
+        assert selected["en"]["default_md5"] == default_md5
+        assert list(selected["en"]["tokenize"]) == [tokenizer]
+        assert selected["en"]["packages"]["default"] == {"tokenize": tokenizer}
+        assert selected["en"]["pretrain"] == {"conll17": {"md5": "9" * 32}}
+        assert selected["en"]["lang_name"] == "English"
+        assert "revisions" not in selected["en"]
+        assert selected["english"] == {"alias": "en"}
+    # the original resources are unchanged
+    assert resources["en"]["model_version"] == "1.16.0.2"
+    assert list(resources["en"]["tokenize"]) == ["new_tok"]
+
+    assert common.available_model_versions(resources["en"]) == ["1.16.0", "1.16.0.1", "1.16.0.2"]
+    with pytest.raises(common.UnknownModelVersionError, match="Available versions: 1.16.0, 1.16.0.1, 1.16.0.2"):
+        common.select_model_version(resources, "en", "1.16.0.7")
+    with pytest.raises(common.UnknownModelVersionError, match="no model versions in this resources.json"):
+        common.select_model_version({"en": {"default_md5": "a" * 32}}, "en", "1.16.0")
+
+def test_download_earlier_model_version(tmp_path):
+    """
+    download(model_version=...) gets that version's default.zip, from that version's tag, checked against its md5
+    """
+    old_zip = _zip_bytes(tmp_path, "old.zip", b"old model")
+    new_zip = _zip_bytes(tmp_path, "new.zip", b"new model")
+    model_dir = tmp_path / "models"
+    model_dir.mkdir()
+    with open(model_dir / "resources.json", "w") as fout:
+        json.dump(_versioned_resources(hashlib.md5(old_zip).hexdigest(), hashlib.md5(new_zip).hexdigest()), fout)
+
+    hub = _FakeHub({"https://example.com/stanza-en/v1.16.0/default.zip": old_zip,
+                    "https://example.com/stanza-en/v1.16.0.2/default.zip": new_zip})
+    with patch("stanza.resources.common.download_file", side_effect=hub):
+        # through the alias, as stanza.download("english", ...) would be
+        common.download("english", model_dir=str(model_dir), download_json=False, verbose=False, model_version="1.16.0")
+        with open(model_dir / "en" / "pos" / "ewt.pt", "rb") as fin:
+            assert fin.read() == b"old model"
+
+        common.download("en", model_dir=str(model_dir), download_json=False, verbose=False)
+        with open(model_dir / "en" / "pos" / "ewt.pt", "rb") as fin:
+            assert fin.read() == b"new model"
+    assert hub.requested == ["https://example.com/stanza-en/v1.16.0/default.zip",
+                             "https://example.com/stanza-en/v1.16.0.2/default.zip"]
+
+def test_download_unknown_model_version(tmp_path):
+    with open(tmp_path / "resources.json", "w") as fout:
+        json.dump(_versioned_resources("a" * 32, "b" * 32), fout)
+    with patch("stanza.resources.common.download_file") as fake_download_file:
+        with pytest.raises(common.UnknownModelVersionError):
+            common.download("en", model_dir=str(tmp_path), download_json=False, verbose=False, model_version="1.15.0")
+        fake_download_file.assert_not_called()
+
+class _StopPipeline(Exception):
+    pass
+
+def test_pipeline_earlier_model_version(tmp_path):
+    """
+    Pipeline(model_version=...) chooses and downloads its models from that version's entry
+    """
+    with open(tmp_path / "resources.json", "w") as fout:
+        json.dump(_versioned_resources("a" * 32, "b" * 32), fout)
+    calls = []
+    def fake_download_models(download_list, resources, lang, **kwargs):
+        calls.append((download_list, resources[lang]["model_version"]))
+        raise _StopPipeline()
+
+    for model_version, expected in ((None, (["tokenize", "new_tok"], "1.16.0.2")), ("1.16.0", (["tokenize", "old_tok"], "1.16.0"))):
+        calls.clear()
+        with patch("stanza.pipeline.core.download_models", side_effect=fake_download_models):
+            with pytest.raises(_StopPipeline):
+                stanza.Pipeline("english", dir=str(tmp_path), processors="tokenize",
+                                download_method=stanza.DownloadMethod.REUSE_RESOURCES, model_version=model_version)
+        assert calls == [([expected[0]], expected[1])]
+
+    with pytest.raises(common.UnknownModelVersionError):
+        stanza.Pipeline("en", dir=str(tmp_path), processors="tokenize", download_method=None, model_version="9.9.9")
+    with pytest.raises(common.UnknownModelVersionError):
+        stanza.Pipeline("qqq", dir=str(tmp_path), processors="tokenize", download_method=None, model_version="1.16.0",
+                        allow_unknown_language=True)
