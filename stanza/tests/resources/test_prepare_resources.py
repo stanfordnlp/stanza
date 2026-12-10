@@ -20,7 +20,7 @@ import pytest
 
 import stanza
 import stanza.resources.prepare_resources as prepare_resources
-from stanza.resources import common
+import stanza.resources.common as resources_common
 from stanza.utils.datasets.prepare_lemma_classifier import default_lemma_charlm, uses_lemma_classifier
 
 from stanza.tests import *
@@ -907,12 +907,12 @@ def test_revisions_recorded(monkeypatch, fake_config, input_dir, output_dir, pub
     }
 
     # stanza accepts the result, and rebuilds each version exactly
-    resources = common.load_resources_json(str(output_dir))
-    assert common.available_model_versions(resources["en"]) == [RV, RV + ".1", RV + ".2"]
+    resources = resources_common.load_resources_json(str(output_dir))
+    assert resources_common.available_model_versions(resources["en"]) == [RV, RV + ".1", RV + ".2"]
     for version, built in ((RV, first), (RV + ".1", second), (RV + ".2", third)):
-        selected = common.select_model_version(resources, "en", version)["en"]
+        selected = resources_common.select_model_version(resources, "en", version)["en"]
         assert selected["model_version"] == version
-        assert common.version_entry(selected) == common.version_entry(built["en"])
+        assert resources_common.version_entry(selected) == resources_common.version_entry(built["en"])
 
 def test_revisions_added_and_removed_models(monkeypatch, fake_config, input_dir, output_dir, published_path):
     """
@@ -929,10 +929,10 @@ def test_revisions_added_and_removed_models(monkeypatch, fake_config, input_dir,
     # without the charlm lemmatizer, default_accurate changed, so the packages are kept too
     assert second["en"]["revisions"][RV]["fields"]["packages"] == first["en"]["packages"]
 
-    resources = common.load_resources_json(str(output_dir))
+    resources = resources_common.load_resources_json(str(output_dir))
     for lang in ("en", "fr"):
-        selected = common.select_model_version(resources, lang, RV)[lang]
-        assert common.version_entry(selected) == common.version_entry(first[lang])
+        selected = resources_common.select_model_version(resources, lang, RV)[lang]
+        assert resources_common.version_entry(selected) == resources_common.version_entry(first[lang])
 
 def test_revisions_kept(monkeypatch, fake_config, input_dir, output_dir, published_path):
     """
@@ -1194,8 +1194,8 @@ def test_revisions_models_from_different_versions(monkeypatch, fake_config, inpu
     v3 = run_published(monkeypatch, input_dir, output_dir, published_path)
     assert v3["en"]["model_version"] == RV + ".3"
 
-    resources = common.load_resources_json(str(output_dir))
-    selected = common.select_model_version(resources, "en", RV + ".2")["en"]
+    resources = resources_common.load_resources_json(str(output_dir))
+    selected = resources_common.select_model_version(resources, "en", RV + ".2")["en"]
     assert selected["pos"]["ewt_charlm"]["md5"] == v2["en"]["pos"]["ewt_charlm"]["md5"]
     assert selected["pos"]["ewt_charlm"]["md5"] != v3["en"]["pos"]["ewt_charlm"]["md5"]
     assert selected["depparse"]["ewt_charlm"]["md5"] == v1["en"]["depparse"]["ewt_charlm"]["md5"]
