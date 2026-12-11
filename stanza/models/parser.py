@@ -559,10 +559,14 @@ def train(args):
         checkpoint_file = utils.checkpoint_name(args.get("save_dir"), model_file, args.get("checkpoint_save_name"))
         args["checkpoint_save_name"] = checkpoint_file
 
+    # a checkpoint saved after the switch to the second optimizer
+    # continues in the second stage without switching again
+    is_second_stage = False
     if args.get("checkpoint") and os.path.exists(args["checkpoint_save_name"]):
         trainer = Trainer.load(filename=args["checkpoint_save_name"], pretrain=pretrain, args=args, device=args['device'])
         if len(trainer.dev_score_history) > 0:
             logger.info("Continuing from checkpoint %s  Model was previously trained for %d steps, with a best dev score of %.4f", args["checkpoint_save_name"], trainer.global_step, max(trainer.dev_score_history))
+        is_second_stage = trainer.args.get("second_stage", False)
     elif args["continue_from"]:
         if not os.path.exists(args["continue_from"]):
             raise FileNotFoundError("--continue_from specified, but the file %s does not exist" % args["continue_from"])
@@ -581,7 +585,12 @@ def train(args):
     global_start_time = time.time()
     format_str = 'Finished STEP {}/{}, loss = {:.6f} ({:.3f} sec/batch), lr: {:.6f}'
 
-    is_second_stage = False
+    if is_second_stage:
+        args["second_stage"] = True
+        if args['second_batch_size'] is not None:
+            infinite_batch.set_batch_size(args['second_batch_size'])
+            infinite_batch.reshuffle()
+
     # start training
     train_loss = 0
     if args['log_norms']:

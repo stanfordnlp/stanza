@@ -262,6 +262,24 @@ class TestParser:
         for opt in trainer.optimizer.values():
             assert isinstance(opt, torch.optim.SGD)
 
+    def test_second_stage_checkpoint_restart(self, tmp_path, wordvec_pretrain_file, caplog):
+        """
+        Restarting from a checkpoint saved in the second stage stays in the second stage
+        """
+        extra_args = ['--optim', 'adam', '--second_optim', 'sgd', '--second_optim_start_step', '12']
+        run_training(tmp_path, wordvec_pretrain_file, TRAIN_DATA, DEV_DATA, extra_args=extra_args)
+        assert "Switching to second optimizer" in caplog.text
+
+        caplog.clear()
+        trainer = run_training(tmp_path, wordvec_pretrain_file, TRAIN_DATA, DEV_DATA, extra_args=extra_args + ['--max_steps', '24'])
+        assert "Continuing from checkpoint" in caplog.text
+        assert "Switching to second optimizer" not in caplog.text
+        assert trainer.global_step == 24
+        assert len(trainer.optimizer) == 1
+        for opt in trainer.optimizer.values():
+            assert isinstance(opt, torch.optim.SGD)
+
+
 
 
 @pytest.mark.parametrize("extra_args, expected", [
