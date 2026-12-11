@@ -319,6 +319,11 @@ def build_argparse():
     # a second set of baseline runs without the lookahead.  The extra
     # inputs widen the attachment layers, which slows down training, so
     # this is off by default.
+    #
+    # On six other treebanks, in the note before --transition_arc_attention,
+    # the lookahead averaged +0.09 on dev and +0.02 on test, with no
+    # significant changes.
+    #
     # --transition_arc_attention lets each attachment candidate attend to the
     # arcs already built in its state, with a residual connection, before the
     # attachment and deprel scores.  LAS averaged over 5 seeds (3 for it_vit
@@ -373,7 +378,36 @@ def build_argparse():
     # 5.1 GB with "1 out+", and 6.1 GB with 2 layers, store output, and the MLP.
     #
     # These were used to choose "1 out" to compare with no attention and with
-    # --transition_lookahead on six other treebanks.
+    # --transition_lookahead on six other treebanks, again averaged over 5
+    # seeds, with the graph parser on the same treebanks for comparison:
+    #
+    #   dev               none   lookahead   1 out   graph
+    #   en_gum           94.28     94.35     94.28   94.67
+    #   es_ancora        92.58     92.76     92.62   93.19
+    #   fi_ftb           92.15     92.31     92.02   92.76
+    #   hi_hdtb          93.68     93.74     93.67   93.68
+    #   it_isdt          93.67     93.77     93.62   94.08
+    #   ja_gsd           95.67     95.63     95.74   95.78
+    #   mean change                +0.09     -0.01   +0.35
+    #
+    #   test              none   lookahead   1 out   graph
+    #   en_gum           93.93     93.92     93.93   94.13
+    #   es_ancora        92.47     92.63     92.51   93.09
+    #   fi_ftb           92.77     92.90     92.74   93.33
+    #   hi_hdtb          93.53     93.59     93.54   93.62
+    #   it_isdt          94.47     94.41     94.39   94.64
+    #   ja_gsd           95.14     95.00     95.10   95.11
+    #   mean change                +0.02     -0.02   +0.27
+    #
+    # "1 out" is within 0.13 of no attention on every treebank, dev and
+    # test, with no change near p < 0.05, so its +0.12 on dev for the first
+    # six treebanks was most likely chance.  The lookahead is higher on dev
+    # for five of the six, but by less than on the first six, and test is
+    # flat.  Its largest change is es_ancora, +0.17 dev (p = 0.02) and
+    # +0.16 test (p = 0.04), and none of its changes are significant after
+    # correcting for 12 comparisons.  The graph parser is significantly
+    # better on en_gum, es_ancora, and fi_ftb for both dev and test, and on
+    # it_isdt dev, with p < 0.004 for each.
     parser.add_argument('--transition_arc_attention', default=False, action='store_true', help="Each attachment candidate's output attends to the arcs already built, with a residual connection")
     parser.add_argument('--transition_arc_attention_dim', type=int, default=64, help="Size of the keys, values, and queries of the attention over the arcs")
     parser.add_argument('--transition_arc_attention_heads', type=int, default=4, help="Number of heads in the attention over the arcs")
