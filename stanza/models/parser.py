@@ -9,6 +9,7 @@ For details please refer to paper: https://nlp.stanford.edu/pubs/qi2018universal
 Training and evaluation for the parser.
 """
 
+import gc
 import io
 import sys
 import os
@@ -616,6 +617,13 @@ def train(args):
                 logger.info("Switching to second optimizer: {}".format(args.get('second_optim', None)))
                 global_step = trainer.global_step
                 args["second_stage"] = True
+                # release the first stage model and optimizers before loading the second stage
+                # the scheduler loop variable also counts: it keeps a reference to an optimizer,
+                # which in turn keeps the model parameters and optimizer state alive
+                trainer = None
+                scheduler = None
+                gc.collect()
+                utils.empty_device_cache()
                 # if the loader gets a model file, it uses secondary optimizer
                 # (because of the second_stage = True argument)
                 trainer = Trainer.load(filename=model_file, args=args, pretrain=pretrain, device=args['device'])

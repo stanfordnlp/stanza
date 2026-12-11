@@ -343,6 +343,27 @@ def get_split_optimizer(name,
     return optimizers
 
 
+def empty_device_cache():
+    """
+    Return cached but unused memory on the current accelerator to the device
+
+    Uses torch.accelerator where available (torch 2.8 and later),
+    which covers CUDA, MPS, XPU, etc.  Older versions of torch fall
+    back to checking for CUDA and MPS directly.  On CPU this does
+    nothing, as there is no caching allocator to empty.
+    """
+    accelerator = getattr(torch, "accelerator", None)
+    if accelerator is not None and hasattr(accelerator, "empty_cache"):
+        if accelerator.is_available():
+            accelerator.empty_cache()
+        return
+
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+    mps_backend = getattr(torch.backends, "mps", None)
+    if mps_backend is not None and mps_backend.is_available() and hasattr(torch, "mps"):
+        torch.mps.empty_cache()
+
 def change_lr(optimizer, new_lr):
     for param_group in optimizer.param_groups:
         param_group['lr'] = new_lr
