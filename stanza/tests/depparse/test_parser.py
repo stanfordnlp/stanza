@@ -162,6 +162,62 @@ class TestParser:
         assert 'bert_optimizer' in trainer.optimizer.keys()
         assert 'bert_optimizer_scheduler' in trainer.scheduler.keys()
 
+    @pytest.mark.parametrize("model_type", ["graph", "transition"])
+    @pytest.mark.parametrize("frozen_stage", ["first", "second"])
+    def test_peft_zero_learning_rate(self, tmp_path, wordvec_pretrain_file, monkeypatch, model_type, frozen_stage):
+        """
+        With --use_peft and a transformer learning rate of 0, no training step changes the transformer
+
+        That covers the LoRA weights as well as the base model, and
+        includes weight decay, which is set here to make sure it
+        is not applied.  The first stage case uses --bert_learning_rate 0,
+        and the second stage case uses --second_bert_learning_rate 0
+        after finetuning in the first stage.  In the second case, the
+        first stage is checked to change the LoRA weights, so that the
+        test can tell when the weights move at all.
+        """
+        def bert_weights(model):
+            return {name: param.detach().clone() for name, param in model.named_parameters() if name.startswith("bert_model.")}
+
+        updates = []
+        original_update = Trainer.update
+        def update(self, batch, eval=False):
+            if eval:
+                return original_update(self, batch, eval)
+            before = bert_weights(self.model)
+            result = original_update(self, batch, eval)
+            after = bert_weights(self.model)
+            changed = [name for name in before if not torch.equal(before[name], after[name])]
+            updates.append({'second_stage': self.args.get('second_stage', False),
+                            'step': self.global_step,
+                            'changed': changed,
+                            'bert_finetuning': self.model.bert_finetuning,
+                            'optimizers': sorted(self.optimizer.keys())})
+            return result
+        monkeypatch.setattr(Trainer, "update", update)
+
+        extra_args = ['--bert_model', 'hf-internal-testing/tiny-bert', '--bert_finetune', '--bert_hidden_layers', '2', '--use_peft',
+                      '--bert_weight_decay', '0.1']
+        if frozen_stage == "first":
+            extra_args.extend(['--bert_learning_rate', '0.0', '--no_second_optim'])
+        else:
+            # the scheduler counts steps at each dev eval, so start the finetuning
+            # right away to have it unfrozen before the switch at step 12
+            extra_args.extend(['--second_optim', 'adam', '--second_optim_start_step', '12', '--second_bert_learning_rate', '0.0',
+                               '--bert_start_finetuning', '0'])
+        run_training(tmp_path, wordvec_pretrain_file, TRAIN_DATA, DEV_DATA, extra_args=extra_args, model_type=model_type)
+
+        frozen = [x for x in updates if x['second_stage'] == (frozen_stage == "second")]
+        assert len(frozen) > 0
+        for x in frozen:
+            assert x['changed'] == [], "Step %d changed %s" % (x['step'], x['changed'])
+            assert not x['bert_finetuning']
+            assert 'bert_optimizer' not in x['optimizers']
+
+        if frozen_stage == "second":
+            first_stage = [x for x in updates if not x['second_stage']]
+            assert any(any("lora_" in name for name in x['changed']) for x in first_stage)
+
     def test_single_optimizer_checkpoint(self, tmp_path, wordvec_pretrain_file):
         trainer = run_training(tmp_path, wordvec_pretrain_file, TRAIN_DATA, DEV_DATA, extra_args=['--optim', 'adam'])
 
