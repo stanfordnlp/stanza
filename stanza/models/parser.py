@@ -236,6 +236,8 @@ def build_argparse():
     parser.add_argument('--save_dir', type=str, default='saved_models/depparse', help='Root dir for saving models.')
     parser.add_argument('--save_name', type=str, default="{shorthand}_{embedding}_parser.pt", help="File name to save the model.  {arc} describes the --transition_arc_attention options, such as arcL1OMLP")
     parser.add_argument('--continue_from', type=str, default=None, help="File name to preload the model to continue training from")
+    parser.add_argument('--save_midpoint', default=False, action='store_true', help="When switching to the second optimizer, save the reloaded model to the model file name with _midpoint added, for use with --start_from_midpoint")
+    parser.add_argument('--start_from_midpoint', type=str, default=None, help="Start training at the second optimizer, from a model saved with --save_midpoint.  The second optimizer settings, such as --second_optim, --second_lr, --second_batch_size, and --second_bert_learning_rate, come from this run's arguments")
 
     parser.add_argument('--seed', type=int, default=1234)
     parser.add_argument('--no_seed', action='store_const', const=None, dest='seed', help='Remove the random seed, resulting in a randomly chosen random seed')
@@ -471,6 +473,14 @@ def arc_attention_name(args):
 def model_file_name(args):
     return utils.standard_model_file_name(args, "parser", arc=arc_attention_name(args))
 
+def midpoint_file_name(model_file):
+    """
+    The file name for --save_midpoint: the model file with _midpoint added before .pt
+    """
+    if model_file.endswith(".pt"):
+        return model_file[:-3] + "_midpoint.pt"
+    return model_file + "_midpoint"
+
 # TODO: refactor with everywhere
 def load_pretrain(args):
     pt = None
@@ -559,7 +569,7 @@ def train(args):
         checkpoint_file = utils.checkpoint_name(args.get("save_dir"), model_file, args.get("checkpoint_save_name"))
         args["checkpoint_save_name"] = checkpoint_file
 
-    # a checkpoint saved after the switch to the second optimizer
+    # a checkpoint or midpoint saved after the switch to the second optimizer
     # continues in the second stage without switching again
     is_second_stage = False
     if args.get("checkpoint") and os.path.exists(args["checkpoint_save_name"]):
@@ -567,6 +577,18 @@ def train(args):
         if len(trainer.dev_score_history) > 0:
             logger.info("Continuing from checkpoint %s  Model was previously trained for %d steps, with a best dev score of %.4f", args["checkpoint_save_name"], trainer.global_step, max(trainer.dev_score_history))
         is_second_stage = trainer.args.get("second_stage", False)
+    elif args["start_from_midpoint"]:
+        if not os.path.exists(args["start_from_midpoint"]):
+            raise FileNotFoundError("--start_from_midpoint specified, but the file %s does not exist" % args["start_from_midpoint"])
+        if args.get('second_optim', None) is None:
+            raise ValueError("--start_from_midpoint needs a second optimizer, but --no_second_optim was set")
+        args["second_stage"] = True
+        trainer = Trainer.load(filename=args["start_from_midpoint"], pretrain=pretrain, args=args, device=args['device'])
+        logger.info("Starting the second stage from %s at step %d", args["start_from_midpoint"], trainer.global_step)
+        # the midpoint is the best model so far, as it would be at the switch,
+        # so it is the result if the second stage never does better
+        trainer.save(model_file)
+        is_second_stage = True
     elif args["continue_from"]:
         if not os.path.exists(args["continue_from"]):
             raise FileNotFoundError("--continue_from specified, but the file %s does not exist" % args["continue_from"])
@@ -685,6 +707,10 @@ def train(args):
                 if args['second_batch_size'] is not None:
                     infinite_batch.set_batch_size(args['second_batch_size'])
                     infinite_batch.reshuffle()
+                if args['save_midpoint']:
+                    midpoint_file = midpoint_file_name(model_file)
+                    trainer.save(midpoint_file)
+                    logger.info("Saved the model for the start of the second stage to %s", midpoint_file)
                 force_checkpoint = True
         else:
             if trainer.global_step - trainer.last_best_step >= args['max_steps_before_stop']:

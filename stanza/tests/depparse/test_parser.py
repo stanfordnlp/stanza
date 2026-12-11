@@ -279,6 +279,38 @@ class TestParser:
         for opt in trainer.optimizer.values():
             assert isinstance(opt, torch.optim.SGD)
 
+    def test_midpoint(self, tmp_path, wordvec_pretrain_file, caplog):
+        """
+        --save_midpoint saves the model at the switch, and --start_from_midpoint trains only the second stage from it
+        """
+        run_training(tmp_path, wordvec_pretrain_file, TRAIN_DATA, DEV_DATA,
+                     extra_args=['--optim', 'adam', '--second_optim', 'sgd', '--second_optim_start_step', '12', '--save_midpoint'])
+        midpoint_file = tmp_path / "test_parser_midpoint.pt"
+        assert os.path.exists(midpoint_file)
+        midpoint = torch.load(midpoint_file, lambda storage, loc: storage, weights_only=True)
+        assert midpoint['global_step'] == 12
+        assert midpoint['last_best_step'] == 12
+        assert midpoint['config']['second_stage']
+        assert 'optimizer_state_dict' not in midpoint
+
+        # a different second optimizer than the one used for the midpoint
+        caplog.clear()
+        trainer = run_training(tmp_path, wordvec_pretrain_file, TRAIN_DATA, DEV_DATA, save_name="test_parser_second.pt",
+                               extra_args=['--optim', 'adam', '--second_optim', 'adamw', '--start_from_midpoint', str(midpoint_file)])
+        assert "Starting the second stage from" in caplog.text
+        assert "Switching to second optimizer" not in caplog.text
+        # training picks up after the step of the midpoint
+        assert "Finished STEP 3/" not in caplog.text
+        assert "Finished STEP 15/" in caplog.text
+        assert trainer.global_step == 18
+        assert len(trainer.optimizer) == 1
+        for opt in trainer.optimizer.values():
+            assert isinstance(opt, torch.optim.AdamW)
+
+        # with no dev eval in the second stage, the midpoint is the saved model
+        # (run_training checks that the model file exists)
+        run_training(tmp_path, wordvec_pretrain_file, TRAIN_DATA, DEV_DATA, save_name="test_parser_short.pt",
+                     extra_args=['--optim', 'adam', '--second_optim', 'adamw', '--start_from_midpoint', str(midpoint_file), '--max_steps', '14'])
 
 
 
