@@ -24,6 +24,12 @@ training compares the dev scores at full precision and a tie goes to
 the later step, so two steps with the same score at the logged
 precision may have either one as the best.  Logs without those lines
 use the logged scores, also giving ties to the later step.
+
+Runs are averaged in groups: files whose names differ only in their
+last number, such as the seed in it_vit.lattn.1001.out and
+it_vit.lattn.1002.out, are one group, it_vit.lattn.*.out.  Each group's
+files are listed with its averages after them.  --no_group averages
+all of the files together.
 """
 
 import argparse
@@ -135,40 +141,78 @@ def summarize(scores):
         return "%.2f  (1 run)" % scores[0]
     return "%.2f  (std %.2f, %d runs)" % (statistics.mean(scores), statistics.stdev(scores), len(scores))
 
-def main():
-    parser = argparse.ArgumentParser(description="Average the final dev & test scores of depparse training logs")
-    parser.add_argument('filenames', nargs='+', help='Log files to read')
-    args = parser.parse_args()
+def split_order(split):
+    """
+    dev before test, then anything else
+    """
+    return (split != "dev", split != "test", split)
 
-    # shorthand -> split -> list of scores
-    all_scores = defaultdict(lambda: defaultdict(list))
+LAST_NUMBER_RE = re.compile(r"[0-9]+(?=[^0-9]*$)")
+
+def run_group(filename):
+    """
+    The name of a log file with its last number replaced by *
+
+    it_vit.lattn.1001.out -> it_vit.lattn.*.out
+    A name with no number is a group of its own
+    """
+    return LAST_NUMBER_RE.sub("*", os.path.basename(filename), count=1)
+
+def summarize_group(lines, all_scores, label):
+    """
+    Print the lines of one group's files, then its averages
+
+    all_scores is shorthand -> split -> scores.  label goes in front
+    of each average, or nothing if it is None
+    """
+    for line in lines:
+        print(line)
+
+    prefix = "Avg " if label is None else "Avg %s " % label
+    for shorthand in sorted(all_scores):
+        for split in sorted(all_scores[shorthand], key=split_order):
+            if len(all_scores) > 1:
+                print("{}{} {}: {}".format(prefix, shorthand, split, summarize(all_scores[shorthand][split])))
+            else:
+                print("{}{}: {}".format(prefix, split, summarize(all_scores[shorthand][split])))
+
+def main(args=None):
+    parser = argparse.ArgumentParser(description="Average the final dev & test scores of depparse training logs")
+    parser.add_argument('--no_group', dest='group', default=True, action='store_false', help='Average all of the files together, rather than grouping files whose names differ only in their last number')
+    parser.add_argument('filenames', nargs='+', help='Log files to read')
+    args = parser.parse_args(args=args)
+
+    # group -> lines to print, and group -> shorthand -> split -> list of scores
+    group_lines = defaultdict(list)
+    group_scores = defaultdict(lambda: defaultdict(lambda: defaultdict(list)))
     for filename in args.filenames:
+        group = run_group(filename) if args.group else None
+        lines = group_lines[group]
+        all_scores = group_scores[group]
+
         final_scores, best_dev, last_step, last_time = read_log(filename)
         if len(final_scores) == 0:
-            print("{}: {}".format(filename, format_best(best_dev, last_step, last_time)))
+            lines.append("{}: {}".format(filename, format_best(best_dev, last_step, last_time)))
             continue
         shorthands = sorted(set(shorthand for shorthand, _ in final_scores))
         pieces = []
         for shorthand in shorthands:
-            splits = sorted(split for x, split in final_scores if x == shorthand)
-            # dev before test, then anything else
-            splits = sorted(splits, key=lambda x: (x != "dev", x != "test", x))
+            splits = sorted([split for x, split in final_scores if x == shorthand], key=split_order)
             for split in splits:
                 score = final_scores[(shorthand, split)]
                 all_scores[shorthand][split].append(score)
                 pieces.append("%s %.2f" % (split, score))
         if len(shorthands) > 1:
-            print("{}: {}  ({})".format(filename, "  ".join(pieces), ", ".join(shorthands)))
+            lines.append("{}: {}  ({})".format(filename, "  ".join(pieces), ", ".join(shorthands)))
         else:
-            print("{}: {}".format(filename, "  ".join(pieces)))
+            lines.append("{}: {}".format(filename, "  ".join(pieces)))
 
-    for shorthand in sorted(all_scores):
-        splits = sorted(all_scores[shorthand], key=lambda x: (x != "dev", x != "test", x))
-        for split in splits:
-            if len(all_scores) > 1:
-                print("Avg {} {}: {}".format(shorthand, split, summarize(all_scores[shorthand][split])))
-            else:
-                print("Avg {}: {}".format(split, summarize(all_scores[shorthand][split])))
+    # with one group, the averages need no label
+    groups = list(group_lines)
+    for idx, group in enumerate(groups):
+        if idx > 0:
+            print()
+        summarize_group(group_lines[group], group_scores[group], group if len(groups) > 1 else None)
 
 if __name__ == '__main__':
     main()
