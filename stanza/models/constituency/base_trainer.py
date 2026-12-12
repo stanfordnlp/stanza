@@ -27,6 +27,13 @@ class BaseTrainer:
         self.first_optimizer = first_optimizer
 
     def save(self, filename, save_optimizer=True):
+        """
+        Save the model (and by default the optimizer) to the given path
+
+        The checkpoint is written to filename + ".tmp" and then moved
+        over filename, so a crash while saving leaves the previous
+        file intact, rather than a partial one
+        """
         params = self.model.get_params()
         checkpoint = {
             'params': params,
@@ -41,7 +48,18 @@ class BaseTrainer:
         if save_optimizer and self.optimizer is not None:
             checkpoint['optimizer_state_dict'] = self.optimizer.state_dict()
             checkpoint['scheduler_state_dict'] = self.scheduler.state_dict()
-        torch.save(checkpoint, filename, _use_new_zipfile_serialization=False)
+        # filename can be a str or a pathlib.Path
+        tmp_filename = os.fspath(filename) + ".tmp"
+        try:
+            with open(tmp_filename, "wb") as fout:
+                torch.save(checkpoint, fout, _use_new_zipfile_serialization=False)
+                fout.flush()
+                os.fsync(fout.fileno())
+            os.replace(tmp_filename, filename)
+        except BaseException:
+            if os.path.exists(tmp_filename):
+                os.remove(tmp_filename)
+            raise
         logger.info("Model saved to %s", filename)
 
     def log_norms(self):

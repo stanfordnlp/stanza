@@ -148,6 +148,46 @@ class TestTrainer:
             assert(transitions == trans2)
             assert all(isinstance(x, Transition) for x in trans2)
 
+    def test_save_crash_keeps_old_file(self, wordvec_pretrain_file, monkeypatch):
+        """
+        A crash partway through a save leaves the previously saved file intact, and no .tmp file behind
+        """
+        from stanza.models.constituency import base_trainer
+        with tempfile.TemporaryDirectory(dir=TEST_WORKING_DIR) as tmpdirname:
+            tr = build_trainer(wordvec_pretrain_file)
+            filename = os.path.join(tmpdirname, "parser.pt")
+            tr.save(filename)
+            assert not os.path.exists(filename + ".tmp")
+            with open(filename, "rb") as fin:
+                saved = fin.read()
+
+            def crashing_save(obj, f, **kwargs):
+                f.write(b"half a model")
+                raise RuntimeError("crash while saving")
+            monkeypatch.setattr(base_trainer.torch, "save", crashing_save)
+            with pytest.raises(RuntimeError, match="crash while saving"):
+                tr.save(filename)
+            monkeypatch.undo()
+
+            with open(filename, "rb") as fin:
+                assert fin.read() == saved
+            assert not os.path.exists(filename + ".tmp")
+            tr2 = tr.load(filename)
+            assert tr2.model.transitions == tr.model.transitions
+
+    def test_save_path(self, wordvec_pretrain_file):
+        """
+        The model can be saved to a pathlib.Path as well as a str
+        """
+        with tempfile.TemporaryDirectory(dir=TEST_WORKING_DIR) as tmpdirname:
+            tr = build_trainer(wordvec_pretrain_file)
+            filename = pathlib.Path(tmpdirname) / "parser.pt"
+            tr.save(filename)
+            assert filename.exists()
+            assert not os.path.exists(os.fspath(filename) + ".tmp")
+            tr2 = tr.load(filename)
+            assert tr2.model.transitions == tr.model.transitions
+
     def test_relearn_structure(self, wordvec_pretrain_file):
         """
         Test that starting a trainer with --relearn_structure copies the old model
