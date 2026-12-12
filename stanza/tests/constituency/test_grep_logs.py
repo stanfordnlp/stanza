@@ -151,27 +151,81 @@ def test_eval_split():
     assert grep_logs.eval_split("data/constituency/zh-hans_ctb-51_test.mrg") == ("zh-hans_ctb-51", "test")
     assert grep_logs.eval_split("data/foo.mrg") == ("foo", "foo.mrg")
 
+def copy_log(filename, tmp_path, name, replace=None):
+    """
+    Copy a log under a new name, optionally replacing some text in it
+    """
+    with open(filename, encoding="utf-8") as fin:
+        text = fin.read()
+    if replace is not None:
+        text = text.replace(*replace)
+    new_filename = os.path.join(tmp_path, name)
+    with open(new_filename, "w", encoding="utf-8") as fout:
+        fout.write(text)
+    return new_filename
+
 def test_main(logs, tmp_path, capsys):
     files = logs['files']
     best_f1 = logs['trained'].best_f1
-    grep_logs.main([files['finished'], files['train']])
+    grep_logs.main([files['finished']])
     output = capsys.readouterr().out
     assert "finished.out: dev %.5f  test %.5f  (best epoch %d)" % (best_f1, best_f1, logs['trained'].best_epoch) in output
-    assert "train.out: no result." in output
     assert "Avg dev: %.5f" % best_f1 in output
 
+    grep_logs.main([files['train']])
+    output = capsys.readouterr().out
+    assert "train.out: no result." in output
+
     # with --epochs, the unfinished run is counted in the dev average
-    grep_logs.main(['--epochs', '3', files['finished'], files['train']])
+    grep_logs.main(['--epochs', '3', files['train']])
     output = capsys.readouterr().out
     assert "train.out: dev %.5f*" % logs['epoch_3'].best_f1 in output
 
-    # the same run on a second treebank is averaged separately
-    with open(files['finished'], encoding="utf-8") as fin:
-        text = fin.read()
-    zh_log = os.path.join(tmp_path, "zh.out")
-    with open(zh_log, "w", encoding="utf-8") as fout:
-        fout.write(text.replace("en_test_", "zh_test_"))
-    grep_logs.main([files['finished'], zh_log])
+def test_main_groups(logs, tmp_path, capsys):
+    """
+    Files whose names differ only in their last number are averaged together, and each group separately
+    """
+    files = logs['files']
+    best_f1 = logs['trained'].best_f1
+    a1 = copy_log(files['finished'], tmp_path, "id.a.1001.out")
+    a2 = copy_log(files['finished'], tmp_path, "id.a.1002.out")
+    b1 = copy_log(files['finished'], tmp_path, "id.b.1001.out")
+
+    # one group: the averages have no label
+    grep_logs.main([a1, a2])
+    output = capsys.readouterr().out
+    assert "Avg dev: %.5f  (std 0.00000, 2 runs)" % best_f1 in output
+
+    grep_logs.main([a1, b1, a2])
+    output = capsys.readouterr().out.strip().split("\n")
+    # each group's files come before its averages, in the order the groups first appeared
+    assert output[0].startswith(a1)
+    assert output[1].startswith(a2)
+    assert output[2] == "Avg id.a.*.out dev: %.5f  (std 0.00000, 2 runs)" % best_f1
+    assert output[3] == "Avg id.a.*.out test: %.5f  (std 0.00000, 2 runs)" % best_f1
+    assert output[4] == ""
+    assert output[5].startswith(b1)
+    assert output[6] == "Avg id.b.*.out dev: %.5f  (1 run)" % best_f1
+
+    grep_logs.main(['--no_group', a1, b1, a2])
+    output = capsys.readouterr().out
+    assert "Avg dev: %.5f  (std 0.00000, 3 runs)" % best_f1 in output
+
+def test_main_treebanks(logs, tmp_path, capsys):
+    """
+    Within a group, the same run on a second treebank is averaged separately
+    """
+    files = logs['files']
+    best_f1 = logs['trained'].best_f1
+    en_log = copy_log(files['finished'], tmp_path, "mix.1001.out")
+    zh_log = copy_log(files['finished'], tmp_path, "mix.1002.out", replace=("en_test_", "zh_test_"))
+    grep_logs.main([en_log, zh_log])
     output = capsys.readouterr().out
     assert "Avg en_test dev: %.5f" % best_f1 in output
     assert "Avg zh_test test: %.5f" % best_f1 in output
+
+def test_run_group():
+    assert grep_logs.run_group("id.lattn.1004.out") == "id.lattn.*.out"
+    assert grep_logs.run_group("logs/id.lattn_proj.1001.out") == "id.lattn_proj.*.out"
+    assert grep_logs.run_group("en_ptb3_peft.1002.out") == "en_ptb3_peft.*.out"
+    assert grep_logs.run_group("finished.out") == "finished.out"
