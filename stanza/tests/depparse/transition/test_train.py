@@ -80,6 +80,16 @@ class TestParser:
         assert trainer.model.lookahead
         assert trainer.model.buffer_end.shape == (trainer.args['hidden_dim'] * 2,)
 
+    def test_train_soft_skip(self, tmp_path, wordvec_pretrain_file):
+        """
+        Test training with soft skips in the transition and stack LSTMs, then reloading the model
+        """
+        trainer = run_training(tmp_path, wordvec_pretrain_file, TRAIN_DATA, DEV_DATA, model_type="transition",
+                               extra_args=['--transition_lstm_skip', '4', '--transition_stack_skip', '3', '--transition_skip_dim', '8'])
+        assert trainer.model.transition_skip.num_slots == 4
+        assert trainer.model.partial_tree_skip.num_slots == 3
+        assert trainer.model.partial_tree_skip.key.weight.shape == (8, trainer.args['hidden_dim'])
+
     def test_train_bilstm_merge(self, tmp_path, wordvec_pretrain_file):
         """
         Test training with the bilstm merge method

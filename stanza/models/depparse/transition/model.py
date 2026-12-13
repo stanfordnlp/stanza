@@ -306,6 +306,70 @@ class ArcAttentionLayer(nn.Module):
         hidden = torch.relu(self.mlp_input(arc_hx))
         return nn.functional.linear(hidden, self.mlp_output.weight * self.mlp_gate, self.mlp_output.bias * self.mlp_gate)
 
+# The slot bias of each earlier state in SoftSkip starts here, and the
+# previous state starts at 0.  With 8 slots, the previous state starts
+# with about 89% of the weight
+SKIP_BIAS_INIT = -4.0
+
+class SoftSkip(nn.Module):
+    """
+    Soft skip connections for an LSTM run one step at a time
+
+    Rather than always starting a step from the previous step's h & c,
+    the step starts from a weighted average of the last num_slots
+    states.  The weights come from attention, with the step's input and
+    the previous state as the query and each earlier state as a key.
+    The same weights are used for every layer of the LSTM, so a step
+    continues from a mixture of whole earlier states.
+
+    This is a soft version of the dynamic skip connections in
+      Gui et al. (2019), Long Short-Term Memory with Dynamic Skip Connections
+      https://arxiv.org/abs/1811.03873
+    which choose one earlier state with a policy trained by REINFORCE.
+    Averaging over earlier states is similar to the attention over
+    earlier states in the LSTMN of
+      Cheng, Dong, and Lapata (2016), Long Short-Term Memory-Networks for Machine Reading
+      https://arxiv.org/abs/1601.06733
+
+    Slot 0 is the previous state, and slot k is k steps before that.
+    Each slot has a learned bias, which starts at 0 for the previous
+    state and SKIP_BIAS_INIT for the rest.  The query starts at 0, so at
+    the start of training most of the weight is on the previous state
+    and the LSTM behaves much like an LSTM without the skips.
+    """
+    def __init__(self, input_dim, hidden_dim, num_slots, attention_dim):
+        super().__init__()
+        self.num_slots = num_slots
+        self.attention_dim = attention_dim
+        self.query = nn.Linear(input_dim + hidden_dim, attention_dim)
+        nn.init.zeros_(self.query.weight)
+        nn.init.zeros_(self.query.bias)
+        self.key = nn.Linear(hidden_dim, attention_dim)
+        slot_bias = torch.full((num_slots,), SKIP_BIAS_INIT)
+        slot_bias[0] = 0.0
+        self.slot_bias = nn.Parameter(slot_bias)
+
+    def forward(self, inputs, h, c, valid_slots):
+        """
+        inputs:      batch x input_dim, the input for this step
+        h, c:        layers x batch x num_slots x hidden_dim, the earlier states
+        valid_slots: batch, the number of slots which hold a state.
+                     slots past that are masked out
+
+        Returns h & c of shape layers x batch x hidden_dim to start the step from,
+        and the weights of the slots, batch x num_slots
+        """
+        top = h[-1]
+        query = self.query(torch.cat([inputs, top[:, 0, :]], dim=1))
+        keys = self.key(top)
+        scores = torch.einsum('ba,bka->bk', query, keys) / (self.attention_dim ** 0.5) + self.slot_bias
+        slots = torch.arange(self.num_slots, device=scores.device)
+        scores = scores.masked_fill(slots.unsqueeze(0) >= valid_slots.unsqueeze(1), float("-inf"))
+        weights = torch.softmax(scores, dim=1)
+        h0 = torch.einsum('bk,lbkh->lbh', weights, h)
+        c0 = torch.einsum('bk,lbkh->lbh', weights, c)
+        return h0, c0, weights
+
 class TransitionParser(EmbeddingParser):
     def __init__(self, args, vocab, emb_matrix=None, foundation_cache=None, bert_model=None, bert_tokenizer=None, force_bert_saved=False, peft_name=None):
         super().__init__(args, vocab, emb_matrix=emb_matrix, foundation_cache=foundation_cache, bert_model=bert_model, bert_tokenizer=bert_tokenizer, force_bert_saved=force_bert_saved, peft_name=peft_name)
@@ -334,6 +398,23 @@ class TransitionParser(EmbeddingParser):
         self.partial_tree_start = nn.Parameter(torch.zeros(self.args['hidden_dim'] * 2))
         self.partial_tree_h0 = nn.Parameter(torch.zeros(self.args['num_layers'], self.args['hidden_dim']))
         self.partial_tree_c0 = nn.Parameter(torch.zeros(self.args['num_layers'], self.args['hidden_dim']))
+
+        # with soft skips, each step of the transition LSTM or the stack
+        # LSTM starts from a weighted average of its last few states
+        # rather than only the previous state.  For the stack LSTM, the
+        # earlier states are those after reading shorter prefixes of the
+        # stack, so the top of the stack can be read as if some of the
+        # heads below it were not there
+        self.transition_skip = None
+        transition_slots = self.args.get('transition_lstm_skip', 0)
+        if transition_slots > 1:
+            self.transition_skip = SoftSkip(self.transition_embedding_dim, self.transition_hidden_dim,
+                                            transition_slots, self.args.get('transition_skip_dim', 32))
+        self.partial_tree_skip = None
+        stack_slots = self.args.get('transition_stack_skip', 0)
+        if stack_slots > 1:
+            self.partial_tree_skip = SoftSkip(self.args['hidden_dim'] * 2, self.args['hidden_dim'],
+                                              stack_slots, self.args.get('transition_skip_dim', 32))
 
         # with lookahead, the scores also use the next word in the buffer,
         # or buffer_end once every word has been shifted
@@ -745,6 +826,41 @@ class TransitionParser(EmbeddingParser):
             c = c.index_select(1, inverse)
         return h, c
 
+    def start_lstm_states(self, skip, histories, inputs, start_h, start_c):
+        """
+        The h & c to start one step of an LSTM from, num_layers x len(histories) x hidden
+
+        histories has one list per state: the TransitionLSTMEmbedding or
+        SubtreeLSTMEmbedding entries so far, oldest first.  An empty list
+        means the step starts from start_h & start_c.
+
+        Without a skip, the step starts from the last entry.  With a
+        SoftSkip, it starts from the skip's weighted average of the last
+        num_slots entries, where start_h & start_c are one more slot for
+        a history shorter than num_slots.  inputs are the inputs of the
+        step, batch x input_dim, used in the skip's query
+        """
+        if skip is None:
+            return self.gather_lstm_states([history[-1] if len(history) > 0 else None for history in histories],
+                                           start_h, start_c)
+
+        num_slots = skip.num_slots
+        entries = []
+        valid_slots = []
+        for history in histories:
+            slots = list(reversed(history[-num_slots:]))
+            if len(slots) < num_slots:
+                slots.append(None)
+            valid_slots.append(len(slots))
+            # the masked slots are filled with the start state, which is cheap to gather
+            entries.extend(slots + [None] * (num_slots - len(slots)))
+        h, c = self.gather_lstm_states(entries, start_h, start_c)
+        h = h.reshape(h.shape[0], len(histories), num_slots, h.shape[2])
+        c = c.reshape(c.shape[0], len(histories), num_slots, c.shape[2])
+        valid_slots = get_long_tensor_deferred(valid_slots, h.device)
+        h0, c0, _ = skip(inputs, h, c, valid_slots)
+        return h0, c0
+
     def forward(self, states):
         """
         Scores all of the possible transitions for each state in one batch
@@ -804,18 +920,20 @@ class TransitionParser(EmbeddingParser):
         if not all(has_transitions):
             transition_embeddings = torch.stack([emb if has_transition else self.transition_start
                                                  for emb, has_transition in zip(transition_embeddings, has_transitions)], dim=0)
-        transition_h0, transition_c0 = self.gather_lstm_states([state.transition_lstm_embeddings[-1] if has_transition else None
-                                                                for state, has_transition in zip(states, has_transitions)],
-                                                               self.transition_h0, self.transition_c0)
+        transition_h0, transition_c0 = self.start_lstm_states(self.transition_skip,
+                                                              [state.transition_lstm_embeddings for state in states],
+                                                              transition_embeddings,
+                                                              self.transition_h0, self.transition_c0)
         transition_embeddings, (transition_h0, transition_c0) = self.transition_lstm(transition_embeddings.unsqueeze(0), (transition_h0, transition_c0))
         transition_embeddings = transition_embeddings.squeeze(0)
 
         # the stack LSTM reads the top of the stack, starting from the
         # LSTM state after reading the rest of the stack
         partial_tree_embeddings = self.add_partial_tree_start(num_states, stack_states, stack_embeddings)
-        partial_tree_h0, partial_tree_c0 = self.gather_lstm_states([state.subtree_lstm_embeddings[-1] if len(state.subtree_lstm_embeddings) > 0 else None
-                                                                    for state in states],
-                                                                   self.partial_tree_h0, self.partial_tree_c0)
+        partial_tree_h0, partial_tree_c0 = self.start_lstm_states(self.partial_tree_skip,
+                                                                  [state.subtree_lstm_embeddings for state in states],
+                                                                  partial_tree_embeddings,
+                                                                  self.partial_tree_h0, self.partial_tree_c0)
         partial_tree_embeddings, (partial_tree_h0, partial_tree_c0) = self.partial_tree_lstm(partial_tree_embeddings.unsqueeze(0), (partial_tree_h0, partial_tree_c0))
         partial_tree_embeddings = partial_tree_embeddings.squeeze(0)
 
@@ -1072,9 +1190,10 @@ class TransitionParser(EmbeddingParser):
             # it already has LSTM states for
             partial_tree_embeddings = self.partial_tree_inputs(states, [state.current_heads[len(state.subtree_lstm_embeddings) - 1] if len(state.subtree_lstm_embeddings) > 0 else None
                                                                         for state in states])
-            partial_tree_h0, partial_tree_c0 = self.gather_lstm_states([state.subtree_lstm_embeddings[-1] if len(state.subtree_lstm_embeddings) > 0 else None
-                                                                        for state in states],
-                                                                       self.partial_tree_h0, self.partial_tree_c0)
+            partial_tree_h0, partial_tree_c0 = self.start_lstm_states(self.partial_tree_skip,
+                                                                      [state.subtree_lstm_embeddings for state in states],
+                                                                      partial_tree_embeddings,
+                                                                      self.partial_tree_h0, self.partial_tree_c0)
             _, (partial_tree_h0, partial_tree_c0) = self.partial_tree_lstm(partial_tree_embeddings.unsqueeze(0), (partial_tree_h0, partial_tree_c0))
             for state_idx, state in enumerate(states):
                 state.subtree_lstm_embeddings.append(SubtreeLSTMEmbedding(partial_tree_h0, partial_tree_c0, state_idx))

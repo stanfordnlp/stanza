@@ -419,6 +419,16 @@ def build_argparse():
     parser.add_argument('--transition_arc_attention_store', choices=['input', 'output'], default='input',
                         help="Which arcs are stored as the keys and values for the attention.  input: each layer's own input, as in a transformer decoder.  output: the output of the last layer, for every layer")
     parser.add_argument('--transition_lookahead', default=False, action='store_true', help="Use the embedding of the next word in the buffer when scoring transitions, with a learned vector once the buffer is empty")
+    # Soft skip connections let each step of an LSTM start from an
+    # attention-weighted average of its last few states, rather than only
+    # the previous state.  For the stack LSTM, the earlier states are after
+    # reading shorter prefixes of the stack, so the top of the stack can be
+    # read as if some of the heads below it had been skipped.  This is a
+    # soft version of the hard skips in Gui et al. (2019), arXiv 1811.03873,
+    # with no REINFORCE needed to train it.
+    parser.add_argument('--transition_lstm_skip', type=int, default=0, help="Number of earlier states the transition LSTM can attend to when starting each step.  0 or 1 turns this off")
+    parser.add_argument('--transition_stack_skip', type=int, default=0, help="Number of earlier states the stack (partial tree) LSTM can attend to when starting each step.  0 or 1 turns this off")
+    parser.add_argument('--transition_skip_dim', type=int, default=32, help="Size of the queries and keys of the soft skip attention")
     parser.add_argument('--transition_subtree_combination', type=lambda x: SubtreeCombination[x.upper()], default=SubtreeCombination.NONE,
                         help="Which subtree combination method to use.  {}".format(", ".join(x.name for x in SubtreeCombination)))
     parser.add_argument('--transition_subtree_nonlinearity', type=str, default='none',

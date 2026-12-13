@@ -2,7 +2,7 @@ import pytest
 import torch
 
 from stanza.models.depparse.transition.model import attachment_candidates, candidate_positions, candidate_slots, distance_bucket, TransitionParser
-from stanza.models.depparse.transition.state import ChosenArcs
+from stanza.models.depparse.transition.state import ChosenArcs, TransitionLSTMEmbedding
 from stanza.models.depparse.transition.transitions import ProjectiveLeft, ProjectiveRight, NonprojectiveLeft, NonprojectiveRight, Shift
 from stanza.models.depparse.transition.model import MAX_STACK_DEPTH, STACK_ATTACHED_WORD, STACK_TOP_SUBTREE
 from stanza.models.depparse.transition.state import state_from_text
@@ -458,3 +458,144 @@ def test_mlp(mlp_output_model):
     # with --transition_arc_attention_store output, the stored arcs include the feed forward layer
     mlp_gate_grad = torch.autograd.grad(scores.arc_hx[0].sum(), layer.mlp_gate, retain_graph=True)[0]
     assert mlp_gate_grad.abs() > 0
+
+SKIP_ARGS = ["--transition_lstm_skip", "3", "--transition_stack_skip", "3", "--transition_skip_dim", "8"]
+
+@pytest.fixture(scope="module")
+def skip_model(tmp_path_factory):
+    return build_transition_model(tmp_path_factory.mktemp("skip_model"), SKIP_ARGS)
+
+def test_no_skip(transition_model):
+    """
+    Without the soft skip flags, there are no skip parameters
+    """
+    assert transition_model.transition_skip is None
+    assert transition_model.partial_tree_skip is None
+    assert not any("skip" in name for name, _ in transition_model.named_parameters())
+
+def test_skip_starts_on_previous_state(skip_model):
+    """
+    At the start of training, the query is 0, so the weights come from the slot biases,
+    which put most of the weight on the previous state
+    """
+    skip = skip_model.partial_tree_skip
+    assert skip.num_slots == 3
+    num_layers = skip_model.args['num_layers']
+    hidden_dim = skip_model.args['hidden_dim']
+    h = torch.randn(num_layers, 2, 3, hidden_dim)
+    c = torch.randn(num_layers, 2, 3, hidden_dim)
+    inputs = torch.randn(2, hidden_dim * 2)
+    h0, c0, weights = skip(inputs, h, c, torch.tensor([3, 1]))
+    assert weights[0, 0] > 0.9
+    assert torch.allclose(weights[0], torch.softmax(skip.slot_bias.detach(), dim=0))
+    # with one valid slot, it gets all of the weight
+    assert torch.allclose(weights[1], torch.tensor([1.0, 0.0, 0.0]))
+    assert torch.allclose(h0[:, 1], h[:, 1, 0])
+    assert torch.allclose(c0[:, 1], c[:, 1, 0])
+
+def lstm_history(num_layers, hidden_dim, length, offset):
+    """
+    A history of length entries, each from its own batched step, where every value of entry i is offset + i
+    """
+    history = []
+    for idx in range(length):
+        value = torch.full((num_layers, 2, hidden_dim), float(offset + idx))
+        # the state is in row 1 of each batched step
+        history.append(TransitionLSTMEmbedding(value, -value, 1))
+    return history
+
+def test_start_lstm_states_slots(skip_model):
+    """
+    Forcing the weight onto one slot gives the state that many steps before the previous state,
+    or the start state if the history is too short, and never a masked slot
+    """
+    model = skip_model
+    skip = model.partial_tree_skip
+    num_layers = model.args['num_layers']
+    hidden_dim = model.args['hidden_dim']
+    start_h = torch.full((num_layers, hidden_dim), -100.0)
+    start_c = torch.full((num_layers, hidden_dim), 100.0)
+    # one state with a long history, values 10..14, one with values 20..21, one with nothing
+    histories = [lstm_history(num_layers, hidden_dim, 5, 10),
+                 lstm_history(num_layers, hidden_dim, 2, 20),
+                 []]
+    inputs = torch.zeros(3, hidden_dim * 2)
+
+    with torch.no_grad():
+        original_bias = skip.slot_bias.clone()
+        try:
+            for slot in range(3):
+                skip.slot_bias.fill_(-1e4)
+                skip.slot_bias[slot] = 0.0
+                h0, c0 = model.start_lstm_states(skip, histories, inputs, start_h, start_c)
+                assert h0.shape == (num_layers, 3, hidden_dim)
+                # slot k of the long history is k steps before the last entry
+                assert torch.allclose(h0[:, 0], torch.full((num_layers, hidden_dim), 14.0 - slot))
+                assert torch.allclose(c0[:, 0], torch.full((num_layers, hidden_dim), slot - 14.0))
+                # the short history has 21, 20, then the start state
+                expected = [21.0, 20.0, -100.0][slot]
+                assert torch.allclose(h0[:, 1], torch.full((num_layers, hidden_dim), expected))
+                # the empty history only has the start state
+                assert torch.allclose(h0[:, 2], start_h)
+                assert torch.allclose(c0[:, 2], start_c)
+        finally:
+            skip.slot_bias.copy_(original_bias)
+
+def test_start_lstm_states_without_skip(transition_model):
+    """
+    Without a skip, the step starts from the last entry of each history, or the start state
+    """
+    model = transition_model
+    num_layers = model.args['num_layers']
+    hidden_dim = model.args['hidden_dim']
+    start_h = torch.full((num_layers, hidden_dim), -100.0)
+    start_c = torch.full((num_layers, hidden_dim), 100.0)
+    histories = [lstm_history(num_layers, hidden_dim, 5, 10), []]
+    h0, c0 = model.start_lstm_states(None, histories, None, start_h, start_c)
+    assert torch.allclose(h0[:, 0], torch.full((num_layers, hidden_dim), 14.0))
+    assert torch.allclose(h0[:, 1], start_h)
+
+def parse_steps(model, state, transitions):
+    """
+    Apply transitions to state with update_states, running forward() before each one
+    """
+    states = [state]
+    for transition in transitions:
+        scores, transition_h0, transition_c0, partial_tree_h0, partial_tree_c0 = model.forward(states)
+        states = model.update_states(states, [transition], scores, transition_h0, transition_c0, partial_tree_h0, partial_tree_c0)
+    return states[0]
+
+def test_forward_skip_uses_earlier_states(skip_model):
+    """
+    With the soft skips, the transition and stack LSTMs take part of their
+    start from states before the previous one, so the skip parameters get gradients
+    """
+    torch.manual_seed(1234)
+    model = skip_model
+    state, word_embeddings = state_with_embeddings(model, [], 0)
+    state = parse_steps(model, state, [Shift(), Shift(), Shift(), Shift()])
+    assert len(state.current_heads) == 4
+    assert len(state.subtree_lstm_embeddings) == 4
+
+    scores = model.forward([state])[0]
+    shift_score = scores.output_hx[0, 0]
+    # the query starts at 0, so the keys don't get a gradient until the query moves
+    skip_params = [model.transition_skip.slot_bias, model.transition_skip.query.weight,
+                   model.partial_tree_skip.slot_bias, model.partial_tree_skip.query.weight]
+    grads = torch.autograd.grad(shift_score, skip_params, retain_graph=True)
+    assert all(grad.abs().sum() > 0 for grad in grads)
+    # the stack LSTM reads the top of the stack, and through the skip, the
+    # states before it, so every word on the stack contributes
+    assert used_words(shift_score, word_embeddings) >= {1, 2, 3, 4}
+
+def test_skip_nonprojective_rebuild(skip_model):
+    """
+    A nonprojective attachment from the middle of the stack rebuilds the stack LSTM states with the skips
+    """
+    torch.manual_seed(1234)
+    model = skip_model
+    state, _ = state_with_embeddings(model, [], 0)
+    state = parse_steps(model, state, [Shift(), Shift(), Shift(), Shift()])
+    state = parse_steps(model, state, [NonprojectiveRight("dep", 2)])
+    assert state.current_heads == [1, 3, 4]
+    assert len(state.subtree_lstm_embeddings) == len(state.current_heads)
