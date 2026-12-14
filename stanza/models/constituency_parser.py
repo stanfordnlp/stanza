@@ -792,6 +792,31 @@ def build_argparse():
     parser.add_argument('--pattn_timing', default='sin', choices=['learned', 'sin'], help='Use a learned embedding or a sin embedding')
 
     # Label Attention
+    #
+    # Experiments with label attention without pattn: --use_lattn
+    # --pattn_num_layers 0, so with --multistage the model is 1/2 no attn,
+    # then 1/2 lattn.  The baseline is the same settings without
+    # --use_lattn, and lattn_proj adds --lattn_d_input_proj 512.  Five
+    # seeds each (four for id lattn, as one run crashed).  Final dev and
+    # test F1 as mean (std), then the change from the baseline with the
+    # p-value of a Welch t-test:
+    #
+    #   treebank  model       dev           test          dev change    test change
+    #   id_icon   baseline    89.07 (0.11)  88.17 (0.10)
+    #             lattn       89.13 (0.19)  88.25 (0.28)  +0.07 p=0.57  +0.08 p=0.60
+    #             lattn_proj  89.19 (0.11)  88.19 (0.10)  +0.12 p=0.13  +0.02 p=0.80
+    #   it_vit    baseline    83.91 (0.19)  83.63 (0.34)
+    #             lattn       83.66 (0.13)  83.74 (0.16)  -0.25 p=0.05  +0.11 p=0.53
+    #             lattn_proj  83.60 (0.28)  83.51 (0.26)  -0.30 p=0.09  -0.12 p=0.57
+    #   vi_vlsp22 baseline    82.46 (0.23)  76.77 (0.23)
+    #             lattn       82.38 (0.26)  76.82 (0.17)  -0.08 p=0.61  +0.05 p=0.71
+    #             lattn_proj  82.39 (0.21)  76.90 (0.25)  -0.07 p=0.63  +0.14 p=0.39
+    #
+    # None of the changes is significant, and the closest to it, it_vit dev
+    # with lattn, is a loss.  As with pattn, lattn adds nothing on top of
+    # the rest of the model, so it is off by default.
+    # Experiments were run in Dec 2026 with peft and the best known
+    # transformer for each of the languages in question.
     parser.add_argument('--lattn_d_input_proj', default=None, type=int, help='If set, project the non-positional inputs down to this size before proceeding.')
     parser.add_argument('--lattn_d_kv', default=64, type=int, help='Dimension of the key/query vector')
     parser.add_argument('--lattn_d_proj', default=64, type=int, help='Dimension of the output vector from each label attention head')
