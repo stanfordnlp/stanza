@@ -99,7 +99,9 @@ class WarmupThenPlateauScheduler:
         ``'rel'`` (improvement relative to best) or ``'abs'``
         (absolute improvement).  Same as ReduceLROnPlateau.
     min_lr : float or list[float]
-        Lower bound(s) on the LR (default 0).
+        Lower bound(s) on the LR (default 0).  As with ReduceLROnPlateau,
+        the min_lr never raises an LR: a group whose base LR is below its
+        min_lr stays at its base LR after warmup.
     eps : float
         Minimum decay magnitude; smaller decays are ignored
         (default 1e-8).
@@ -218,6 +220,12 @@ class WarmupThenPlateauScheduler:
     # LR computation and application
     # ------------------------------------------------------------------
 
+    def _floors(self) -> list[float]:
+        """
+        The lowest LR for each group: its min_lr, unless its base LR is lower
+        """
+        return [min(mlr, blr) for blr, mlr in zip(self._base_lrs, self.min_lrs)]
+
     def _current_lrs(self) -> list[float]:
         phase = self._current_phase()
 
@@ -230,15 +238,15 @@ class WarmupThenPlateauScheduler:
             else:
                 scale = min(self._warmup_steps_elapsed / self.num_warmup_steps, 1.0)
             return [
-                max(blr * scale, mlr)
-                for blr, mlr in zip(self._base_lrs, self.min_lrs)
+                max(blr * scale, floor)
+                for blr, floor in zip(self._base_lrs, self._floors())
             ]
 
         # plateau: base_lr scaled by accumulated decay multipliers
         return [
-            max(blr * mult, mlr)
-            for blr, mult, mlr in zip(
-                self._base_lrs, self._plateau_multipliers, self.min_lrs
+            max(blr * mult, floor)
+            for blr, mult, floor in zip(
+                self._base_lrs, self._plateau_multipliers, self._floors()
             )
         ]
 
@@ -324,6 +332,10 @@ class WarmupThenPlateauScheduler:
         )
 
         if self._in_cooldown():
+            # as with ReduceLROnPlateau, a new best during the cooldown
+            # is kept, but steps without improvement are not counted
+            if metrics is not None and self._is_better(metrics, self._best):
+                self._best = metrics
             self._cooldown_steps_remaining = max(
                 0, self._cooldown_steps_remaining - steps_in_plateau
             )
@@ -379,11 +391,11 @@ class WarmupThenPlateauScheduler:
             return current > threshold_val
 
     def _decay_lrs(self):
-        for i, (group, min_lr) in enumerate(
-            zip(self.optimizer.param_groups, self.min_lrs)
+        for i, (group, floor) in enumerate(
+            zip(self.optimizer.param_groups, self._floors())
         ):
             old_lr = group["lr"]
-            new_lr = max(old_lr * self.factor, min_lr)
+            new_lr = max(old_lr * self.factor, floor)
             if old_lr - new_lr > self.eps:
                 group["lr"] = new_lr
                 self._plateau_multipliers[i] *= self.factor
@@ -485,6 +497,7 @@ class WarmupThenPlateauScheduler:
             "threshold_mode": self.threshold_mode,
             "min_lrs": self.min_lrs,
             "eps": self.eps,
+            "_base_lrs": self._base_lrs,
             "_total_steps": self._total_steps,
             "_warmup_steps_elapsed": self._warmup_steps_elapsed,
             "_best": self._best,
@@ -496,7 +509,23 @@ class WarmupThenPlateauScheduler:
         }
 
     def load_state_dict(self, state_dict: dict):
+        """
+        Load a state dict from state_dict(), or from a torch ReduceLROnPlateau
+
+        A ReduceLROnPlateau state dict is treated as the plateau phase,
+        one step per call to its step().  It does not have the base LRs,
+        so the optimizer's LRs are used, which should already be the
+        decayed LRs from the same checkpoint
+        """
+        if "num_bad_epochs" in state_dict:
+            self._load_reduce_lr_on_plateau(state_dict)
+            return
         state_dict = dict(state_dict)  # don't mutate the caller's dict
+        # the optimizer may already have a decayed LR, such as when
+        # it was reloaded before this scheduler was built, so the base
+        # LRs come from the state dict when it has them
+        if "_base_lrs" in state_dict:
+            self._base_lrs = list(state_dict["_base_lrs"])
         self._total_steps = state_dict["_total_steps"]
         self._warmup_steps_elapsed = state_dict["_warmup_steps_elapsed"]
         self._best = state_dict["_best"]
@@ -505,4 +534,16 @@ class WarmupThenPlateauScheduler:
         self._plateau_multipliers = state_dict["_plateau_multipliers"]
         self._plateau_phase_started = state_dict["_plateau_phase_started"]
         self._optimizer_reset_done = state_dict["_optimizer_reset_done"]
+        self._apply_lr()
+
+    def _load_reduce_lr_on_plateau(self, state_dict: dict):
+        self._base_lrs = [g["lr"] for g in self.optimizer.param_groups]
+        self._plateau_multipliers = [1.0] * len(self._base_lrs)
+        self._total_steps = state_dict["last_epoch"] + self._plateau_start_step
+        self._warmup_steps_elapsed = self.num_warmup_steps
+        self._best = state_dict["best"]
+        self._steps_without_improvement = state_dict["num_bad_epochs"]
+        self._cooldown_steps_remaining = state_dict["cooldown_counter"]
+        self._plateau_phase_started = state_dict["last_epoch"] > 0
+        self._optimizer_reset_done = True
         self._apply_lr()

@@ -1011,3 +1011,132 @@ class TestResetOptimizerOnUnfreeze:
         _, sched = make_scheduler(100, 100, patience=None,
                                   reset_optimizer_on_unfreeze=True)
         assert "_optimizer_reset_done" in sched.state_dict()
+
+
+# ---------------------------------------------------------------------------
+# Matching ReduceLROnPlateau
+# ---------------------------------------------------------------------------
+
+def two_group_optimizer(lrs):
+    """
+    An SGD optimizer with one param group per lr in lrs
+    """
+    groups = [{'params': [nn.Parameter(torch.zeros(1))], 'lr': x} for x in lrs]
+    return SGD(groups, lr=lrs[0])
+
+def plateau_scores(seed, num_epochs):
+    """
+    A noisy score which rises, then levels off
+    """
+    generator = torch.Generator().manual_seed(seed)
+    scores = []
+    for epoch in range(num_epochs):
+        mean = 0.9 * (1.0 - 0.97 ** epoch)
+        scores.append(mean + 0.005 * torch.randn(1, generator=generator).item())
+    return scores
+
+class TestMatchesReduceLROnPlateau:
+    @pytest.mark.parametrize("seed", [1, 2, 3, 4, 5])
+    def test_same_lrs_each_epoch(self, seed):
+        """
+        Stepped once per epoch, the plateau phase gives the same LRs as ReduceLROnPlateau
+
+        The second group starts below min_lr, as the conparser's transformer group does
+        """
+        kwargs = dict(mode='max', factor=0.6, patience=5, cooldown=10, min_lr=0.02)
+        torch_opt = two_group_optimizer([1.0, 0.009])
+        torch_sched = torch.optim.lr_scheduler.ReduceLROnPlateau(torch_opt, **kwargs)
+        our_opt = two_group_optimizer([1.0, 0.009])
+        our_sched = WarmupThenPlateauScheduler(our_opt, num_freeze_steps=0, num_warmup_steps=0, **kwargs)
+
+        decays = 0
+        for score in plateau_scores(seed, 300):
+            before = torch_opt.param_groups[0]['lr']
+            torch_sched.step(score)
+            our_sched.step(1, score)
+            if torch_opt.param_groups[0]['lr'] < before:
+                decays += 1
+            for torch_group, our_group in zip(torch_opt.param_groups, our_opt.param_groups):
+                assert our_group['lr'] == approx(torch_group['lr'])
+        # the comparison is only interesting if the LR actually decays
+        assert decays >= 2
+
+class TestMinLrNeverRaises:
+    def test_group_below_min_lr_is_unchanged(self):
+        """
+        A group whose base LR is below min_lr keeps its base LR, through decays
+        """
+        opt = two_group_optimizer([1.0, 0.009])
+        sched = WarmupThenPlateauScheduler(opt, num_freeze_steps=0, num_warmup_steps=0,
+                                           mode='max', factor=0.5, patience=0, min_lr=0.02)
+        assert opt.param_groups[1]['lr'] == approx(0.009)
+        sched.step(1, 0.5)
+        # 1.0 halves six times to reach the 0.02 floor
+        for _ in range(10):
+            sched.step(1, 0.1)
+        assert opt.param_groups[0]['lr'] == approx(0.02)
+        assert opt.param_groups[1]['lr'] == approx(0.009)
+
+class TestBestDuringCooldown:
+    def test_new_best_in_cooldown_is_kept(self):
+        """
+        A new best score during the cooldown counts as the best afterwards
+        """
+        opt = two_group_optimizer([1.0])
+        sched = WarmupThenPlateauScheduler(opt, num_freeze_steps=0, num_warmup_steps=0,
+                                           mode='max', factor=0.5, patience=1, cooldown=2)
+        sched.step(1, 0.5)
+        sched.step(1, 0.4)
+        sched.step(1, 0.4)
+        assert sched.status().in_cooldown
+        sched.step(1, 0.8)
+        assert sched.status().best_metric == approx(0.8)
+
+class TestBaseLrsInStateDict:
+    def test_scheduler_built_after_decayed_optimizer(self):
+        """
+        Reloading the state dict restores the base LRs, even if the optimizer already has a decayed LR
+        """
+        opt = two_group_optimizer([1.0])
+        sched = WarmupThenPlateauScheduler(opt, num_freeze_steps=0, num_warmup_steps=0,
+                                           mode='max', factor=0.5, patience=0)
+        sched.step(1, 0.5)
+        sched.step(1, 0.1)
+        assert opt.param_groups[0]['lr'] == approx(0.5)
+        state = sched.state_dict()
+
+        # as when a checkpoint's optimizer is loaded before its scheduler is built
+        new_opt = two_group_optimizer([0.5])
+        new_sched = WarmupThenPlateauScheduler(new_opt, num_freeze_steps=0, num_warmup_steps=0,
+                                               mode='max', factor=0.5, patience=0)
+        new_sched.load_state_dict(state)
+        assert new_opt.param_groups[0]['lr'] == approx(0.5)
+        new_sched.step(1, 0.1)
+        assert new_opt.param_groups[0]['lr'] == approx(0.25)
+
+class TestLoadReduceLROnPlateau:
+    @pytest.mark.parametrize("seed", [1, 2, 3])
+    def test_continue_from_reduce_lr_on_plateau(self, seed):
+        """
+        A ReduceLROnPlateau state dict, loaded with its optimizer, continues with the same LRs
+
+        The optimizer is loaded before the scheduler is built, as in a conparser checkpoint
+        """
+        kwargs = dict(mode='max', factor=0.6, patience=5, cooldown=10, min_lr=0.02)
+        scores = plateau_scores(seed, 300)
+        torch_opt = two_group_optimizer([1.0, 0.009])
+        torch_sched = torch.optim.lr_scheduler.ReduceLROnPlateau(torch_opt, **kwargs)
+        for score in scores[:150]:
+            torch_sched.step(score)
+        assert torch_opt.param_groups[0]['lr'] < 1.0
+
+        our_opt = two_group_optimizer([1.0, 0.009])
+        our_opt.load_state_dict(torch_opt.state_dict())
+        our_sched = WarmupThenPlateauScheduler(our_opt, num_freeze_steps=0, num_warmup_steps=0, **kwargs)
+        our_sched.load_state_dict(torch_sched.state_dict())
+
+        for score in scores[150:]:
+            torch_sched.step(score)
+            our_sched.step(1, score)
+            for torch_group, our_group in zip(torch_opt.param_groups, our_opt.param_groups):
+                assert our_group['lr'] == approx(torch_group['lr'])
