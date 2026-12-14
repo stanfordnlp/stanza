@@ -152,9 +152,7 @@ def test_two_tag_training_backprop(pretrain_file, tmp_path):
     """
     trainer = run_two_tag_training(pretrain_file, tmp_path)
 
-    # first, need to save the final model before restarting
-    # (alternatively, could reload the final checkpoint)
-    trainer.save(os.path.join(trainer.args['save_dir'], trainer.args['save_name']))
+    # the returned model is the one saved in the model file, which --finetune starts from
     new_trainer = run_two_tag_training(pretrain_file, tmp_path, "--finetune")
 
     assert len(trainer.model.tag_clfs) == 2
@@ -171,9 +169,7 @@ def test_two_tag_training_c2_backprop(pretrain_file, tmp_path):
     """
     trainer = run_two_tag_training(pretrain_file, tmp_path)
 
-    # first, need to save the final model before restarting
-    # (alternatively, could reload the final checkpoint)
-    trainer.save(os.path.join(trainer.args['save_dir'], trainer.args['save_name']))
+    # the returned model is the one saved in the model file, which --finetune starts from
     new_trainer = run_two_tag_training(pretrain_file, tmp_path, "--finetune", train_data=EN_TRAIN_2TAG_EMPTY2)
 
     assert len(trainer.model.tag_clfs) == 2
@@ -227,6 +223,18 @@ def test_train_model_cpu(pretrain_file, tmp_path):
     device = next(model.parameters()).device
     assert str(device).startswith("cpu")
 
+def test_returns_saved_model(pretrain_file, tmp_path):
+    """
+    The trainer returned from training is the best model, the one saved in the model file
+    """
+    trainer = run_training(pretrain_file, tmp_path, "--cpu")
+    model_file = os.path.join(trainer.args['save_dir'], trainer.args['save_name'])
+    saved = torch.load(model_file, lambda storage, loc: storage, weights_only=True)['model']
+    current = trainer.model.state_dict()
+    assert len(saved) > 0
+    for name, weight in saved.items():
+        assert torch.equal(weight, current[name]), name
+
 def model_file_has_bert(filename):
     checkpoint = torch.load(filename, lambda storage, loc: storage, weights_only=True)
     return any(x.startswith("bert_model.") for x in checkpoint['model'].keys())
@@ -263,6 +271,9 @@ def test_with_peft_finetune(pretrain_file, tmp_path, monkeypatch):
     """
     initial_lora = {}
     initial_frozen_weights = {}
+    # the trainer which does the training.  the trainer returned is
+    # the best model reloaded from its file
+    training_trainers = []
     original_init = Trainer.__init__
 
     def capturing_init(self, *args, **kwargs):
@@ -270,6 +281,7 @@ def test_with_peft_finetune(pretrain_file, tmp_path, monkeypatch):
         # only capture on the first construction (the training run),
         # not on any subsequent loads
         if not initial_lora and hasattr(self.model, 'bert_model') and self.model.peft_name:
+            training_trainers.append(self)
             for k, v in get_peft_model_state_dict(self.model.bert_model, adapter_name=self.model.peft_name).items():
                 initial_lora[k] = v.clone()
             for name, param in self.model.bert_model.named_parameters():
@@ -291,7 +303,8 @@ def test_with_peft_finetune(pretrain_file, tmp_path, monkeypatch):
     assert not any(x.startswith("bert_model.") for x in checkpoint['model'].keys())
 
     # --- LoRA weights should have moved ---
-    trained_lora = get_peft_model_state_dict(trainer.model.bert_model, adapter_name=trainer.model.peft_name)
+    training_trainer = training_trainers[0]
+    trained_lora = get_peft_model_state_dict(training_trainer.model.bert_model, adapter_name=training_trainer.model.peft_name)
     assert any(
         not torch.allclose(initial_lora[k], trained_lora[k])
         for k in initial_lora
@@ -299,7 +312,7 @@ def test_with_peft_finetune(pretrain_file, tmp_path, monkeypatch):
 
     # --- Frozen base weights should be unchanged ---
     frozen_name, initial_frozen = next(iter(initial_frozen_weights.items()))
-    trained_frozen = trainer.model.bert_model.state_dict()[frozen_name]
+    trained_frozen = training_trainer.model.bert_model.state_dict()[frozen_name]
     assert torch.allclose(initial_frozen, trained_frozen), \
         f"Base transformer weight '{frozen_name}' changed during PEFT training, but it should be frozen"
 

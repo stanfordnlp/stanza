@@ -388,6 +388,11 @@ def train(args):
     if len(dev_score_history) > 0:
         best_f, best_eval = max(dev_score_history)*100, np.argmax(dev_score_history)+1
         logger.info("Best dev F1 = {:.2f}, at iteration = {}".format(best_f, best_eval * args['eval_interval']))
+        # the saved model is the one with the best dev score, which
+        # is usually from before the end of training.  that is the
+        # model returned, so it matches what is in model_file
+        trainer = None
+        _, trainer, _ = load_model(args, model_file)
     else:
         logger.info("Dev set never evaluated.  Saving final model.")
         trainer.save(model_file)
