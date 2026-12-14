@@ -229,10 +229,12 @@ class Trainer(BaseTrainer, ABC):
             params['optimizer_state_dict'] = {k: opt.state_dict() for k, opt in self.optimizer.items()}
             params['scheduler_state_dict'] = {k: scheduler.state_dict() for k, scheduler in self.scheduler.items()}
 
+        # a failed save is logged, and training continues, but an
+        # interrupt or exit still stops the program
         try:
-            torch.save(params, filename, _use_new_zipfile_serialization=False)
+            utils.save_torch_file(params, filename)
             logger.info("Model saved to {}".format(filename))
-        except BaseException as e:
+        except Exception as e:
             logger.warning("Saving failed... continuing anyway.  Error was: %s" % e)
 
     @staticmethod

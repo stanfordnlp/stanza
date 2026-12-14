@@ -35,6 +35,29 @@ from stanza.resources.default_packages import TRANSFORMER_NICKNAMES
 
 logger = logging.getLogger('stanza')
 
+def save_torch_file(params, filename):
+    """
+    torch.save params to filename without leaving a partial file if the save fails
+
+    The params are written to filename.tmp, which is then moved over
+    filename, so a crash or a full disk partway through leaves any
+    previous filename as it was.  The .tmp file is removed if the save
+    fails, and the exception is raised again.
+
+    filename can be a str or a pathlib.Path
+    """
+    tmp_filename = os.fspath(filename) + ".tmp"
+    try:
+        with open(tmp_filename, "wb") as fout:
+            torch.save(params, fout, _use_new_zipfile_serialization=False)
+            fout.flush()
+            os.fsync(fout.fileno())
+        os.replace(tmp_filename, filename)
+    except BaseException:
+        if os.path.exists(tmp_filename):
+            os.remove(tmp_filename)
+        raise
+
 @contextmanager
 def output_stream(filename=None):
     """

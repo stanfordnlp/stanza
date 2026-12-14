@@ -140,3 +140,26 @@ def test_punct_simplification():
     expected = [[['!'], ['!'], ['?'], ['?'], ['?'], ['?foo'], ['bar!']]]
     assert test == expected
 
+
+def test_output_stream(tmp_path, capsys):
+    """
+    output_stream writes to the given file, or to stdout if no file is given
+    """
+    filename = tmp_path / "out.txt"
+    with utils.output_stream(str(filename)) as fout:
+        fout.write("to a file\n")
+    assert filename.read_text() == "to a file\n"
+
+    with utils.output_stream(None) as fout:
+        fout.write("to stdout\n")
+    assert capsys.readouterr().out == "to stdout\n"
+
+def test_save_torch_file(tmp_path):
+    """
+    save_torch_file writes a file which torch.load can read, and leaves no .tmp file
+    """
+    import torch
+    filename = tmp_path / "saved.pt"
+    utils.save_torch_file({'x': torch.arange(3)}, filename)
+    assert torch.equal(torch.load(filename, weights_only=True)['x'], torch.arange(3))
+    assert not os.path.exists(str(filename) + ".tmp")
