@@ -61,6 +61,20 @@ def log_timestamp(line):
     match = TIMESTAMP_RE.search(line)
     return match.group(1) if match else None
 
+# the timestamp and level at the start of a logged line, up to the message
+MESSAGE_PREFIX_RE = re.compile(r"^.*?\sINFO: ")
+
+def log_message(line):
+    """
+    The message of a logged line, without the timestamp or level in front of it
+
+    A line without them, such as the second line of a multiline
+    message, is returned without its newline
+    """
+    match = MESSAGE_PREFIX_RE.match(line)
+    message = line[match.end():] if match else line
+    return message.rstrip("\n")
+
 def eval_split(eval_file):
     """
     Returns dev, test, or the name of the eval file if it doesn't look like either

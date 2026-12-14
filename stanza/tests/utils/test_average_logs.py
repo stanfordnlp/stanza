@@ -174,3 +174,8 @@ def test_summarize_unknown_treebank(capsys):
     assert output[2:] == ["Avg en_ewt dev: 70.00  (1 run)",
                           "Avg it_vit dev: 80.00  (1 run)",
                           "Avg dev (training logs only): 0.00  (1 run)"]
+
+def test_log_message():
+    assert average_logs.log_message("2026-12-14 00:54:55 INFO: UPOS\tXPOS\tUFeats\tAllTags\n") == "UPOS\tXPOS\tUFeats\tAllTags"
+    # the second line of a multiline message has no prefix
+    assert average_logs.log_message("   UPOS    XPOS  UFeats AllTags\n") == "   UPOS    XPOS  UFeats AllTags"
