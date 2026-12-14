@@ -580,6 +580,52 @@ def tokenize_rinna(tokenizer, data):
         all_word_ids.append(sentence_word_ids)
     return WordTokenized(all_ids, all_word_ids, tokenizer.pad_token_id)
 
+# Each word is represented by the transformer output of its last
+# piece, except with PhoBERT, which uses the first piece (see
+# extract_phobert_embeddings).  In Dec 2026 we tried other ways of
+# combining a word's pieces, with peft and the default transformer for
+# each language, but not with PhoBERT:
+#   first: the first piece
+#   max:   the elementwise max over the pieces
+#   attn:  a learned weighted sum of the pieces, starting close to last
+#   lstm:  a small BiLSTM over the pieces, added to the last piece
+# The idea was that languages where many words are split into several
+# pieces might benefit.  The share of words with more than one piece
+# in the conparser training data: zh-hans_ctb-51 51.9%, it_vit 12.3%,
+# and id_icon 6.2%.
+#
+# Final dev and test scores, mean (std) of five seeds (four for the zh
+# conparser with attn), with the change from last and the p-value of a
+# Welch t-test:
+#
+#   task       data             method  dev           test          dev change    test change
+#   conparser  zh-hans_ctb-51   last    91.49 (0.05)  91.46 (0.11)
+#                               first   91.48 (0.14)  91.41 (0.06)  -0.01 p=0.87  -0.05 p=0.42
+#                               max     91.64 (0.11)  91.57 (0.05)  +0.15 p=0.04  +0.12 p=0.07
+#                               attn    91.54 (0.07)  91.56 (0.04)  +0.05 p=0.26  +0.10 p=0.12
+#                               lstm    91.50 (0.08)  91.53 (0.14)  +0.01 p=0.87  +0.08 p=0.36
+#   conparser  id_icon          last    89.07 (0.11)  88.17 (0.10)
+#                               first   89.20 (0.18)  88.49 (0.27)  +0.14 p=0.19  +0.32 p=0.05
+#                               max     89.15 (0.14)  88.27 (0.14)  +0.08 p=0.34  +0.10 p=0.23
+#                               attn    89.17 (0.10)  88.43 (0.18)  +0.10 p=0.16  +0.26 p=0.03
+#                               lstm    89.11 (0.09)  88.19 (0.19)  +0.04 p=0.53  +0.02 p=0.81
+#   conparser  it_vit           last    83.91 (0.19)  83.63 (0.34)
+#                               first   83.62 (0.22)  83.67 (0.16)  -0.28 p=0.06  +0.04 p=0.82
+#                               max     83.78 (0.13)  83.71 (0.21)  -0.13 p=0.26  +0.08 p=0.66
+#                               attn    83.87 (0.20)  83.84 (0.33)  -0.04 p=0.77  +0.21 p=0.35
+#                               lstm    83.63 (0.15)  83.84 (0.14)  -0.27 p=0.04  +0.21 p=0.26
+#   NER        zh_ontonotes     last    79.04 (0.31)  81.01 (0.15)
+#                               max     78.77 (0.38)  80.65 (0.38)  -0.27 p=0.26  -0.36 p=0.10
+#   POS        zh-hans_gsdsimp  last    96.93 (0.03)  96.68 (0.07)
+#                               max     96.89 (0.04)  96.67 (0.05)  -0.03 p=0.16  -0.01 p=0.71
+#   depparse   zh-hans_gsdsimp  last    87.55 (0.11)  87.79 (0.08)
+#                               max     87.55 (0.13)  87.78 (0.27)  -0.01 p=0.94  -0.02 p=0.90
+#
+# The zh conparser was the only result to suggest a gain, with max,
+# and the same change did nothing for zh NER, POS, or depparse.
+# Elsewhere, the few p-values near 0.05 point in different directions
+# on dev and test.  None of the methods was consistently better than
+# last, which needs no extra parameters, so last is what is used.
 def convert_to_position_list(sentence, offsets):
     """
     Convert a transformers-tokenized sentence's offsets to a list of word to position
