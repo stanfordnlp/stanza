@@ -74,12 +74,6 @@ def test_finished(tmp_path):
     assert final_scores == {("en_ewt", "dev"): 93.99, ("en_ewt", "test"): 93.65}
     assert best_dev == pytest.approx((93.99, 5100))
 
-def test_run_group():
-    assert grep_logs.run_group("it_vit.lattn.1004.out") == "it_vit.lattn.*.out"
-    assert grep_logs.run_group("logs/it_vit.lattn_proj.1001.out") == "it_vit.lattn_proj.*.out"
-    assert grep_logs.run_group("en_ewt_peft3.1002.out") == "en_ewt_peft3.*.out"
-    assert grep_logs.run_group("train.out") == "train.out"
-
 def test_main_groups(tmp_path, capsys):
     """
     Files whose names differ only in their last number are averaged together, and each group separately

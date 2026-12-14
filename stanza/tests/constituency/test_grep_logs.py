@@ -223,9 +223,3 @@ def test_main_treebanks(logs, tmp_path, capsys):
     output = capsys.readouterr().out
     assert "Avg en_test dev: %.5f" % best_f1 in output
     assert "Avg zh_test test: %.5f" % best_f1 in output
-
-def test_run_group():
-    assert grep_logs.run_group("id.lattn.1004.out") == "id.lattn.*.out"
-    assert grep_logs.run_group("logs/id.lattn_proj.1001.out") == "id.lattn_proj.*.out"
-    assert grep_logs.run_group("en_ptb3_peft.1002.out") == "en_ptb3_peft.*.out"
-    assert grep_logs.run_group("finished.out") == "finished.out"

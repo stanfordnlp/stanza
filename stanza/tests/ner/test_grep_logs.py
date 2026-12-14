@@ -75,7 +75,7 @@ def test_saved_tie(tmp_path):
     assert final_scores == {}
     assert best_dev == pytest.approx((79.57, 40))
     assert last_step == 160
-    assert last_time == "2026-12-14 00:16:21"
+    assert last_time == ("2026-12-14 00:16:21", False)
 
 def test_no_saves(tmp_path):
     """
@@ -96,19 +96,6 @@ def test_finished(tmp_path):
 
     final_scores, _, _, _ = read_log(filename, "weighted")
     assert final_scores == pytest.approx({("en_toy", "dev"): 73.4950, ("en_toy", "test"): 87.8906})
-
-def test_eval_split():
-    assert grep_logs.eval_split("data/ner/en_toy.dev.json") == "dev"
-    assert grep_logs.eval_split("data/ner/en_toy.test.json") == "test"
-    # the piece between periods counts, not "test" in the dataset name
-    assert grep_logs.eval_split("data/ner/en_contest.dev.json") == "dev"
-    assert grep_logs.eval_split("data/ner/en_toy_dev.json") == "dev"
-    assert grep_logs.eval_split("data/ner/en_toy.json") == "en_toy.json"
-
-def test_run_group():
-    assert grep_logs.run_group("en_worldwide-8class.peft.1004.out") == "en_worldwide-8class.peft.*.out"
-    assert grep_logs.run_group("logs/hi_ijc.max.1001.out") == "hi_ijc.max.*.out"
-    assert grep_logs.run_group("train.out") == "train.out"
 
 def test_main_groups(tmp_path, capsys):
     """

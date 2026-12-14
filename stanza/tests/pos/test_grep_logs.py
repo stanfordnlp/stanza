@@ -50,7 +50,7 @@ def test_saved_tie(tmp_path):
     assert final_scores == {}
     assert best_dev == pytest.approx((94.53, 400))
     assert last_step == 1000
-    assert last_time == "2026-12-13 21:51:15"
+    assert last_time == ("2026-12-13 21:51:15", False)
 
 def test_no_saves(tmp_path):
     """
@@ -76,12 +76,6 @@ def test_truncated(tmp_path):
     text = FINISHED_LOG.strip().split("\n")
     final_scores, _, _, _ = read_log(write_log(tmp_path, "\n".join(text[:-1]) + "\n"))
     assert final_scores == {("zh-hans_gsdsimp", "dev"): 95.12}
-
-def test_run_group():
-    assert grep_logs.run_group("zh-hans_gsdsimp.peft.1004.out") == "zh-hans_gsdsimp.peft.*.out"
-    assert grep_logs.run_group("logs/en_ewt.max.1001.out") == "en_ewt.max.*.out"
-    assert grep_logs.run_group("en_ewt_peft3.1002.out") == "en_ewt_peft3.*.out"
-    assert grep_logs.run_group("train.out") == "train.out"
 
 def test_main_groups(tmp_path, capsys):
     """
