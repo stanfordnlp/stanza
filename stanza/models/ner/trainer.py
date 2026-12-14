@@ -204,7 +204,11 @@ class Trainer(BaseTrainer):
             logger.error("Cannot load model from {}".format(filename))
             raise
         self.args = checkpoint['config']
+        # the piece pooling is part of the model's structure, so the
+        # saved method is kept even if args has a different one
+        bert_pooling = self.args.get('bert_pooling', 'last')
         if args: self.args.update(args)
+        self.args['bert_pooling'] = bert_pooling
         # if predict_tagset was not explicitly set in the args,
         # we use the value the model was trained with
         for keep_arg in ('predict_tagset', 'train_scheme', 'scheme'):

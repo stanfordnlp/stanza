@@ -16,7 +16,7 @@ from stanza.models.common.crf import CRFLoss
 from stanza.models.common.foundation_cache import load_bert
 from stanza.models.common.utils import attach_bert_model
 from stanza.models.common.vocab import PAD_ID, UNK_ID, EMPTY_ID
-from stanza.models.common.bert_embedding import extract_bert_embeddings
+from stanza.models.common.bert_embedding import build_piece_pooling, extract_bert_embeddings
 
 logger = logging.getLogger('stanza')
 
@@ -81,6 +81,8 @@ class NERTagger(nn.Module):
                 # an average of layers 2, 3, 4 will be used
                 # (for historic reasons)
                 self.bert_layer_mix = None
+            # models saved before --bert_pooling used the last piece
+            self.bert_pooling = build_piece_pooling(self.args.get('bert_pooling', 'last'), self.bert_model.config.hidden_size)
             input_size += self.bert_model.config.hidden_size
 
         if self.args['char'] and self.args['char_emb_dim'] > 0:
@@ -205,7 +207,8 @@ class NERTagger(nn.Module):
             processed_bert = extract_bert_embeddings(self.args['bert_model'], self.bert_tokenizer, self.bert_model, sentences, device, keep_endpoints=False,
                                                      detach=not self.args.get('bert_finetune', False) or not self.training,
                                                      bert_layer_mix=self.bert_layer_mix if self.bert_layer_mix is not None else None,
-                                                     peft_name=self.peft_name)
+                                                     peft_name=self.peft_name,
+                                                     piece_pooling=self.bert_pooling)
 
             processed_bert = pad_sequence(processed_bert, batch_first=True)
             inputs += [pack(processed_bert)]

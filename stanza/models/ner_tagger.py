@@ -23,6 +23,7 @@ from stanza.models.ner.data import DataLoader
 from stanza.models.ner.trainer import Trainer
 from stanza.models.ner import scorer
 from stanza.models.common import utils
+from stanza.models.common.bert_embedding import PIECE_POOLING_HELP, PIECE_POOLING_METHODS
 from stanza.models.common.pretrain import Pretrain
 from stanza.utils.conll import CoNLL
 from stanza.models.common.doc import *
@@ -77,6 +78,7 @@ def build_argparse():
     parser.add_argument('--bert_model', type=str, default=None, help="Use an external bert model (requires the transformers package)")
     parser.add_argument('--no_bert_model', dest='bert_model', action="store_const", const=None, help="Don't use bert")
     parser.add_argument('--bert_hidden_layers', type=int, default=None, help="How many layers of hidden state to use from the transformer")
+    parser.add_argument('--bert_pooling', default='last', choices=PIECE_POOLING_METHODS, help=PIECE_POOLING_HELP)
     parser.add_argument('--bert_finetune', default=False, action='store_true', help='Finetune the bert (or other transformer)')
     parser.add_argument('--gradient_checkpointing', default=False, action='store_true', help='Checkpoint intermediate gradients between layers to save memory at the cost of training steps')
     parser.add_argument('--no_bert_finetune', dest='bert_finetune', action='store_false', help="Don't finetune the bert (or other transformer)")

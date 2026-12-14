@@ -188,12 +188,12 @@ def test_connected_two_tag_training(pretrain_file, tmp_path):
     # by the number of tags known to the first output layer
     assert trainer.model.tag_clfs[1].weight.shape[1] == trainer.vocab['tag'].lens()[0] + trainer.model.tag_clfs[0].weight.shape[1]
 
-def run_training(pretrain_file, tmp_path, *extra_args):
+def run_training(pretrain_file, tmp_path, *extra_args, train_data=EN_TRAIN_BIO, dev_data=EN_DEV_BIO):
     train_json = tmp_path / "en_test.train.json"
-    write_temp_file(train_json, EN_TRAIN_BIO)
+    write_temp_file(train_json, train_data)
 
     dev_json = tmp_path / "en_test.dev.json"
-    write_temp_file(dev_json, EN_DEV_BIO)
+    write_temp_file(dev_json, dev_data)
 
     args = get_args(tmp_path, pretrain_file, train_json, dev_json, *extra_args)
     return ner_tagger.main(args)
@@ -258,6 +258,46 @@ def test_with_bert_finetune(pretrain_file, tmp_path):
     reloaded_trainer = Trainer(args=trainer.args, model_file=foo_save_filename)
     reloaded_trainer.save(bar_save_filename)
     assert model_file_has_bert(bar_save_filename)
+
+@pytest.mark.parametrize("bert_pooling", ["max", "attn", "lstm"])
+def test_with_bert_pooling(pretrain_file, tmp_path, bert_pooling):
+    trainer = run_training(pretrain_file, tmp_path, '--bert_model', 'hf-internal-testing/tiny-bert', '--bert_pooling', bert_pooling)
+    assert trainer.args['bert_pooling'] == bert_pooling
+    assert trainer.model.bert_pooling.method == bert_pooling
+
+# Made up names, so that some words have more than one transformer
+# piece.  With only one piece per word, as with every word in
+# EN_TRAIN_BIO in tiny-bert's vocab, the attn query gets no gradient
+MULTI_PIECE_NAMES = (("Chris", "Qwghlmz"), ("Manning", "Xzyvkrp"), ("Stanford", "Zzyzxville"))
+
+def multi_piece_data(data):
+    for name, new_name in MULTI_PIECE_NAMES:
+        data = data.replace(name, new_name)
+    return data
+
+def test_bert_pooling_reload(pretrain_file, tmp_path):
+    """
+    The learned pooling trains, and a different --bert_pooling does not override it when loading
+    """
+    trainer = run_training(pretrain_file, tmp_path, '--bert_model', 'hf-internal-testing/tiny-bert', '--bert_pooling', 'attn',
+                           train_data=multi_piece_data(EN_TRAIN_BIO), dev_data=multi_piece_data(EN_DEV_BIO))
+    for _, name in MULTI_PIECE_NAMES:
+        assert len(trainer.model.bert_tokenizer.tokenize(name)) > 1, "Expected %s to be more than one piece in tiny-bert" % name
+    # the query starts at 0
+    assert torch.any(trainer.model.bert_pooling.query != 0)
+
+    model_file = os.path.join(trainer.args['save_dir'], trainer.args['save_name'])
+    args = dict(trainer.args)
+    args['bert_pooling'] = 'lstm'
+    reloaded = Trainer(args=args, model_file=model_file)
+    assert reloaded.args['bert_pooling'] == 'attn'
+    assert torch.equal(trainer.model.bert_pooling.query.cpu(), reloaded.model.bert_pooling.query.cpu())
+
+def test_save_name_pool():
+    args = ner_tagger.parse_args(['--save_name', '{shorthand}_{pool}_nertagger.pt', '--shorthand', 'en_test', '--bert_pooling', 'max'])
+    assert ner_tagger.model_file_name(args).endswith('en_test_max_nertagger.pt')
+    args = ner_tagger.parse_args(['--save_name', '{shorthand}_{pool}_nertagger.pt', '--shorthand', 'en_test'])
+    assert ner_tagger.model_file_name(args).endswith('en_test_last_nertagger.pt')
 
 def test_with_peft_finetune(pretrain_file, tmp_path, monkeypatch):
     """
