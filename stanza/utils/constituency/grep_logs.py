@@ -25,17 +25,17 @@ is left out of the averages.  With --epochs N, a run which reached
 epoch N but has no final evaluation is counted in the dev average,
 using the best dev score as of epoch N, and is marked with a *.
 
-Runs are averaged in groups: files whose names differ only in their
-last number, such as the seed in id.lattn.1001.out and id.lattn.1002.out,
-are one group, id.lattn.*.out.  Each group's files are listed with
-its averages after them.  --no_group averages all of the files together.
+The runs are averaged in groups of files whose names differ only in
+their last number, as described in stanza.utils.average_logs
 """
 
-import argparse
-from collections import defaultdict
 import os
 import re
-import statistics
+
+from stanza.utils import average_logs
+
+# the conparser scores are fractions, so they get more digits than the others
+PRECISION = 5
 
 F1_SCORE_RE = re.compile(r"(?<!KBest )F1 score on (\S+): ([0-9.]+)\s*$")
 DEV_SCORE_RE = re.compile(r"^\s*Dev score\s+\(\s*([0-9]+)\): ([0-9.]+)")
@@ -53,10 +53,10 @@ def eval_split(eval_file):
     """
     basename = os.path.basename(eval_file)
     stem = os.path.splitext(basename)[0]
-    for split in ("dev", "test"):
-        if split in basename:
-            treebank = re.sub(r"[._-]?%s$" % split, "", stem)
-            return treebank, split
+    split = average_logs.eval_split(eval_file)
+    if split in ("dev", "test"):
+        treebank = re.sub(r"[._-]?%s$" % split, "", stem)
+        return treebank, split
     return stem, basename
 
 def read_log(filename, epochs=None):
@@ -126,77 +126,21 @@ def format_progress(result):
             text += " finished at %s" % result['finish_time']
     return text
 
-def split_order(split):
-    # dev before test, then anything else
-    return (split != "dev", split != "test", split)
-
-def summarize(scores):
-    """
-    Returns "avg (std, N runs)" for a list of scores
-    """
-    if len(scores) == 1:
-        return "%.5f  (1 run)" % scores[0]
-    return "%.5f  (std %.5f, %d runs)" % (statistics.mean(scores), statistics.stdev(scores), len(scores))
-
-LAST_NUMBER_RE = re.compile(r"[0-9]+(?=[^0-9]*$)")
-
-def run_group(filename):
-    """
-    The name of a log file with its last number replaced by *
-
-    id.lattn.1001.out -> id.lattn.*.out
-    A name with no number is a group of its own
-    """
-    return LAST_NUMBER_RE.sub("*", os.path.basename(filename), count=1)
-
-def summarize_group(lines, all_scores, label):
-    """
-    Print the lines of one group's files, then its averages
-
-    all_scores is treebank -> split -> scores, with None for the runs
-    counted from the training log only.  label goes in front of each
-    average, or nothing if it is None
-    """
-    for line in lines:
-        print(line)
-
-    # runs counted from the training log only have the dev score,
-    # and don't know their treebank.  If all of the evaluated runs
-    # are on one treebank, those runs go with it
-    if None in all_scores:
-        named = [x for x in all_scores if x is not None]
-        if len(named) == 1:
-            all_scores[named[0]]["dev"].extend(all_scores.pop(None)["dev"])
-
-    prefix = "Avg " if label is None else "Avg %s " % label
-    named_treebanks = [x for x in all_scores if x is not None]
-    for treebank in sorted(all_scores, key=lambda x: (x is None, x or "")):
-        for split in sorted(all_scores[treebank], key=split_order):
-            scores = all_scores[treebank][split]
-            if treebank is None:
-                print("{}dev (training logs only): {}".format(prefix, summarize(scores)))
-            elif len(named_treebanks) > 1:
-                print("{}{} {}: {}".format(prefix, treebank, split, summarize(scores)))
-            else:
-                print("{}{}: {}".format(prefix, split, summarize(scores)))
-
 def main(args=None):
-    parser = argparse.ArgumentParser(description="Average the final dev & test scores of conparser training logs")
+    parser = average_logs.build_argparse("Average the final dev & test scores of conparser training logs")
     parser.add_argument('--epochs', type=int, default=None, help='Count runs which reached this epoch without a final evaluation, using the best dev score as of this epoch')
-    parser.add_argument('--no_group', dest='group', default=True, action='store_false', help='Average all of the files together, rather than grouping files whose names differ only in their last number')
-    parser.add_argument('filenames', nargs='+', help='Log files to read')
     args = parser.parse_args(args=args)
 
-    # group -> lines to print, and group -> treebank -> split -> list of scores
-    group_lines = defaultdict(list)
-    group_scores = defaultdict(lambda: defaultdict(lambda: defaultdict(list)))
-    for filename in args.filenames:
-        group = run_group(filename) if args.group else None
-        lines = group_lines[group]
-        all_scores = group_scores[group]
-
+    def read_file(filename):
         result = read_log(filename, args.epochs)
         final = result['final']
+        if len(final) == 0:
+            if result['at_epochs'] is not None:
+                # the treebank isn't known from the training log, so it is None
+                score, epoch = result['at_epochs']
+                return {(None, "dev"): score}, "dev %.*f*  (best epoch %d of %d, no final evaluation)" % (PRECISION, score, epoch, args.epochs)
+            return {}, format_progress(result)
+
         best_epoch = ""
         if result['best_dev'] is not None:
             best_epoch = "  (best epoch %d)" % result['best_dev'][1]
@@ -205,35 +149,9 @@ def main(args=None):
             final_dev = [score for (_, split), score in final.items() if split == "dev"]
             if len(final_dev) == 1 and abs(final_dev[0] - result['best_dev'][0]) > 0.00005:
                 best_epoch = "  (best epoch %d, training dev %.5f)" % (result['best_dev'][1], result['best_dev'][0])
+        return final, average_logs.format_scores(final, PRECISION) + best_epoch
 
-        if len(final) == 0:
-            if result['at_epochs'] is not None:
-                score, epoch = result['at_epochs']
-                all_scores[None]["dev"].append(score)
-                lines.append("{}: dev {:.5f}*  (best epoch {} of {}, no final evaluation)".format(filename, score, epoch, args.epochs))
-            else:
-                lines.append("{}: {}".format(filename, format_progress(result)))
-            continue
-
-        treebanks = sorted(set(treebank for treebank, _ in final))
-        pieces = []
-        for treebank in treebanks:
-            splits = sorted([split for x, split in final if x == treebank], key=split_order)
-            for split in splits:
-                score = final[(treebank, split)]
-                all_scores[treebank][split].append(score)
-                pieces.append("%s %.5f" % (split, score))
-        if len(treebanks) > 1:
-            lines.append("{}: {}  ({}){}".format(filename, "  ".join(pieces), ", ".join(treebanks), best_epoch))
-        else:
-            lines.append("{}: {}{}".format(filename, "  ".join(pieces), best_epoch))
-
-    # with one group, the averages need no label
-    groups = list(group_lines)
-    for idx, group in enumerate(groups):
-        if idx > 0:
-            print()
-        summarize_group(group_lines[group], group_scores[group], group if len(groups) > 1 else None)
+    average_logs.summarize_logs(args.filenames, read_file, group=args.group, precision=PRECISION)
 
 if __name__ == '__main__':
     main()
