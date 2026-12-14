@@ -218,6 +218,45 @@ class TestParser:
             first_stage = [x for x in updates if not x['second_stage']]
             assert any(any("lora_" in name for name in x['changed']) for x in first_stage)
 
+    def test_save_crash_keeps_old_file(self, tmp_path, wordvec_pretrain_file, monkeypatch, caplog):
+        """
+        A failed save leaves the previously saved file intact, and no .tmp file behind
+
+        An error is logged and training could continue, but an interrupt is raised
+        """
+        trainer = run_training(tmp_path, wordvec_pretrain_file, TRAIN_DATA, DEV_DATA)
+        filename = os.path.join(trainer.args['save_dir'], trainer.args['save_name'])
+        assert not os.path.exists(filename + ".tmp")
+        with open(filename, "rb") as fin:
+            saved = fin.read()
+
+        def crashing_save(obj, f, **kwargs):
+            f.write(b"half a model")
+            raise RuntimeError("crash while saving")
+        monkeypatch.setattr(torch, "save", crashing_save)
+        trainer.save(filename)
+        assert "crash while saving" in caplog.text
+
+        def interrupted_save(obj, f, **kwargs):
+            f.write(b"half a model")
+            raise KeyboardInterrupt()
+        monkeypatch.setattr(torch, "save", interrupted_save)
+        with pytest.raises(KeyboardInterrupt):
+            trainer.save(filename)
+        monkeypatch.undo()
+
+        with open(filename, "rb") as fin:
+            assert fin.read() == saved
+        assert not os.path.exists(filename + ".tmp")
+        pt = pretrain.Pretrain(wordvec_pretrain_file)
+        Trainer.load(filename=filename, args=trainer.args, pretrain=pt)
+
+        # the model can also be saved to a pathlib.Path
+        path_filename = tmp_path / "saved_to_path.pt"
+        trainer.save(path_filename)
+        assert path_filename.exists()
+        Trainer.load(filename=str(path_filename), args=trainer.args, pretrain=pt)
+
     def test_single_optimizer_checkpoint(self, tmp_path, wordvec_pretrain_file):
         trainer = run_training(tmp_path, wordvec_pretrain_file, TRAIN_DATA, DEV_DATA, extra_args=['--optim', 'adam'])
 

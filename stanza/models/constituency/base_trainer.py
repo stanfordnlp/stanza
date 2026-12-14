@@ -7,6 +7,8 @@ import torch
 from pickle import UnpicklingError
 import warnings
 
+from stanza.models.common import utils
+
 logger = logging.getLogger('stanza')
 
 class ModelType(Enum):
@@ -48,18 +50,7 @@ class BaseTrainer:
         if save_optimizer and self.optimizer is not None:
             checkpoint['optimizer_state_dict'] = self.optimizer.state_dict()
             checkpoint['scheduler_state_dict'] = self.scheduler.state_dict()
-        # filename can be a str or a pathlib.Path
-        tmp_filename = os.fspath(filename) + ".tmp"
-        try:
-            with open(tmp_filename, "wb") as fout:
-                torch.save(checkpoint, fout, _use_new_zipfile_serialization=False)
-                fout.flush()
-                os.fsync(fout.fileno())
-            os.replace(tmp_filename, filename)
-        except BaseException:
-            if os.path.exists(tmp_filename):
-                os.remove(tmp_filename)
-            raise
+        utils.save_torch_file(checkpoint, filename)
         logger.info("Model saved to %s", filename)
 
     def log_norms(self):
