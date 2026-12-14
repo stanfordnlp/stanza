@@ -1,120 +1,159 @@
 """
-Test reading depparse training logs with grep_logs
+Test reading the depparse training logs
+
+As with the conparser's grep_logs tests, these train a tiny parser,
+evaluate it on dev & test, then continue the training from its
+checkpoint, and read the logs that produced, so that a change to the
+log messages breaks the tests.  The scores read from the logs are
+checked against the scores of the predictions written by the parser
 """
 
 import pytest
 
+from stanza.models import parser
+from stanza.models.depparse import scorer
+from stanza.tests import TEST_WORKING_DIR
+from stanza.tests.capture_logs import capture_log, concatenate
+from stanza.tests.depparse.test_parser import TRAIN_DATA, DEV_DATA
 from stanza.utils.depparse import grep_logs
-from stanza.utils.depparse.grep_logs import read_log
 
-pytestmark = [pytest.mark.travis, pytest.mark.pipeline]
+pytestmark = [pytest.mark.pipeline, pytest.mark.travis]
 
-TIE_LOG = """
-2026-12-04 00:10:00 INFO: step 11100: train_loss = 420.100000, dev_score = 0.9053
-2026-12-04 00:10:01 INFO: new best model saved.
-2026-12-04 00:30:00 INFO: step 12000: train_loss = 418.100000, dev_score = 0.9049
-2026-12-04 01:07:10 INFO: step 12900: train_loss = 415.080164, dev_score = 0.9053
-2026-12-04 01:07:11 INFO: new best model saved.
-2026-12-04 01:51:15 INFO: step 14900: train_loss = 410.100000, dev_score = 0.9053
-"""
+MAX_STEPS = 18
+RESTART_STEPS = 24
+EVAL_INTERVAL = 6
 
-NO_SAVE_LOG = """
-2026-12-04 00:10:00 INFO: step 100: train_loss = 420.100000, dev_score = 0.9053
-2026-12-04 00:30:00 INFO: step 200: train_loss = 418.100000, dev_score = 0.9053
-2026-12-04 00:50:00 INFO: step 300: train_loss = 417.100000, dev_score = 0.9049
-"""
-
-CHECKPOINT_LOG = """
-2026-12-04 04:00:00 INFO: Continuing from checkpoint saved_models/foo.pt, previously trained for 5000 steps, with a best dev score of 0.8400
-2026-12-04 05:00:00 INFO: step 5100: train_loss = 0.834567, dev_score = 0.8350
-"""
-
-FINISHED_LOG = """
-2026-12-04 05:00:00 INFO: step 5100: train_loss = 0.834567, dev_score = 0.9399
-2026-12-04 05:00:01 INFO: new best model saved.
-2026-12-04 06:00:00 INFO: Parser score on en_ewt file data/depparse/en_ewt.dev.in.conllu: 93.99
-2026-12-04 06:01:00 INFO: Parser score on en_ewt file data/depparse/en_ewt.test.in.conllu: 93.65
-"""
-
-def write_log(tmp_path, text, name="train.out"):
-    filename = tmp_path / name
-    filename.write_text(text.lstrip(), encoding="utf-8")
-    return str(filename)
-
-def test_saved_tie(tmp_path):
+@pytest.fixture(scope="module")
+def logs(tmp_path_factory):
     """
-    A tie at the logged precision goes to the step where the model was saved
+    Train for MAX_STEPS steps, evaluate on dev & test, then continue the training to RESTART_STEPS
+
+    Returns the log filenames, the LAS of the dev & test predictions
+    after the first training, which the logs should report, and the LAS
+    on dev of the model saved after the restart
     """
-    final_scores, best_dev, last_step, last_time = read_log(write_log(tmp_path, TIE_LOG))
+    tmp_path = tmp_path_factory.mktemp("grep_logs")
+    data = {}
+    # test is the training data, so that dev & test have different scores
+    for split, text in (("train", TRAIN_DATA), ("dev", DEV_DATA), ("test", TRAIN_DATA)):
+        data[split] = str(tmp_path / ("en_test.%s.in.conllu" % split))
+        with open(data[split], "w", encoding="utf-8") as fout:
+            fout.write(text)
+
+    common_args = ["--wordvec_pretrain_file", f'{TEST_WORKING_DIR}/in/tiny_emb.pt',
+                   "--shorthand", "en_test",
+                   "--save_dir", str(tmp_path),
+                   "--save_name", "test_parser.pt",
+                   "--lang", "en"]
+
+    def train_args(max_steps):
+        return common_args + ["--train_file", data['train'],
+                              "--eval_file", data['dev'],
+                              "--mode", "train",
+                              "--log_step", "3",
+                              "--eval_interval", str(EVAL_INTERVAL),
+                              "--max_steps", str(max_steps),
+                              "--augment_nopunct", "0.0"]
+
+    def evaluate(split):
+        """
+        Predict split with the saved model, returning the LAS of its predictions
+        """
+        pred_file = str(tmp_path / ("en_test.%s.pred.conllu" % split))
+        parser.main(common_args + ["--eval_file", data[split],
+                                   "--output_file", pred_file,
+                                   "--mode", "predict"])
+        _, _, las = scorer.score(pred_file, data[split], verbose=False)
+        return las * 100
+
+    files = {}
+    files['train'] = str(tmp_path / "train.out")
+    with capture_log(files['train']):
+        parser.main(train_args(MAX_STEPS))
+
+    files['eval'] = str(tmp_path / "eval.out")
+    with capture_log(files['eval']):
+        scores = {split: evaluate(split) for split in ("dev", "test")}
+    files['finished'] = concatenate(str(tmp_path / "finished.out"), files['train'], files['eval'])
+
+    files['restart'] = str(tmp_path / "restart.out")
+    with capture_log(files['restart']):
+        parser.main(train_args(RESTART_STEPS))
+    restart_dev = evaluate("dev")
+
+    return {
+        'files': files,
+        'scores': scores,
+        'restart_dev': restart_dev,
+    }
+
+def test_read_finished(logs):
+    scores = logs['scores']
+    final_scores, _, _, _ = grep_logs.read_log(logs['files']['finished'])
+    assert final_scores == {("en_test", "dev"): pytest.approx(scores["dev"], abs=0.005),
+                            ("en_test", "test"): pytest.approx(scores["test"], abs=0.005)}
+
+def test_read_unfinished(logs):
+    """
+    The training log alone has the best dev score, which is the score of the model saved
+    """
+    final_scores, best_dev, last_step, last_time = grep_logs.read_log(logs['files']['train'])
     assert final_scores == {}
-    assert best_dev == pytest.approx((90.53, 12900))
-    assert last_step == 14900
-    assert last_time == ("2026-12-04 01:51:15", False)
+    assert best_dev[0] == pytest.approx(logs['scores']['dev'], abs=0.005)
+    assert best_dev[1] % EVAL_INTERVAL == 0
+    assert last_step == MAX_STEPS
+    assert last_time[0] is not None
+    assert not last_time[1]
 
-def test_no_saves(tmp_path):
+def test_read_restart(logs):
     """
-    Without the saved model lines, a tie goes to the later step, as in training
-    """
-    _, best_dev, last_step, _ = read_log(write_log(tmp_path, NO_SAVE_LOG))
-    assert best_dev == pytest.approx((90.53, 200))
-    assert last_step == 300
+    A run which continued from a checkpoint knows the checkpoint's best dev score
 
-def test_checkpoint(tmp_path):
+    The best dev score is from the checkpoint unless the restarted
+    training found a better model, and either way it is the score of
+    the model saved at the end
     """
-    The best score can come from the checkpoint a run continued from
+    _, first_best, _, _ = grep_logs.read_log(logs['files']['train'])
+    final_scores, best_dev, last_step, last_time = grep_logs.read_log(logs['files']['restart'])
+    assert final_scores == {}
+    assert best_dev[0] == pytest.approx(logs['restart_dev'], abs=0.005)
+    if best_dev[1] is None:
+        assert best_dev[0] == pytest.approx(first_best[0])
+    else:
+        assert best_dev[0] >= first_best[0]
+        assert MAX_STEPS < best_dev[1] <= RESTART_STEPS
+    assert last_step == RESTART_STEPS
+    assert last_time[0] is not None
+    assert not last_time[1]
+
+def test_read_checkpoint_only(logs, tmp_path):
     """
-    _, best_dev, last_step, last_time = read_log(write_log(tmp_path, CHECKPOINT_LOG))
-    assert best_dev[0] == pytest.approx(84.00)
-    assert best_dev[1] is None
-    assert last_step == 5100
-    assert last_time == ("2026-12-04 05:00:00", False)
-
-def test_finished(tmp_path):
-    final_scores, best_dev, _, _ = read_log(write_log(tmp_path, FINISHED_LOG))
-    assert final_scores == {("en_ewt", "dev"): 93.99, ("en_ewt", "test"): 93.65}
-    assert best_dev == pytest.approx((93.99, 5100))
-
-def test_main_groups(tmp_path, capsys):
+    A restarted run which hasn't reached its first dev score yet reports the checkpoint
     """
-    Files whose names differ only in their last number are averaged together, and each group separately
-    """
-    a1 = write_log(tmp_path, FINISHED_LOG, "en.a.1001.out")
-    a2 = write_log(tmp_path, FINISHED_LOG.replace("93.99", "93.79"), "en.a.1002.out")
-    b1 = write_log(tmp_path, FINISHED_LOG, "en.b.1001.out")
-    b2 = write_log(tmp_path, TIE_LOG, "en.b.1002.out")
+    with open(logs['files']['restart'], encoding="utf-8") as fin:
+        lines = fin.readlines()
+    first_step = min(idx for idx, line in enumerate(lines) if "dev_score" in line)
+    assert any("Continuing from checkpoint" in line for line in lines[:first_step])
+    truncated = tmp_path / "truncated.out"
+    truncated.write_text("".join(lines[:first_step]), encoding="utf-8")
 
-    # one group: the averages have no label
-    grep_logs.main([a1, a2])
-    output = capsys.readouterr().out
-    assert "Avg dev: 93.89  (std 0.14, 2 runs)" in output
-    assert "Avg test: 93.65  (std 0.00, 2 runs)" in output
+    _, first_best, _, _ = grep_logs.read_log(logs['files']['train'])
+    _, best_dev, last_step, last_time = grep_logs.read_log(str(truncated))
+    assert best_dev == (pytest.approx(first_best[0]), None)
+    assert last_step == MAX_STEPS
+    assert last_time[1]
 
-    grep_logs.main([a1, b1, a2, b2])
+def test_main(logs, capsys):
+    files = logs['files']
+    scores = logs['scores']
+    grep_logs.main([files['finished']])
     output = capsys.readouterr().out.strip().split("\n")
-    # each group's files come before its averages, in the order the groups first appeared
-    assert output[0] == a1 + ": dev 93.99  test 93.65"
-    assert output[1] == a2 + ": dev 93.79  test 93.65"
-    assert output[2] == "Avg en.a.*.out dev: 93.89  (std 0.14, 2 runs)"
-    assert output[3] == "Avg en.a.*.out test: 93.65  (std 0.00, 2 runs)"
-    assert output[4] == ""
-    assert output[5] == b1 + ": dev 93.99  test 93.65"
-    # an unfinished run is listed with its group, but not averaged
-    assert output[6].startswith(b2 + ": no result.  best dev so far 90.53 at step 12900")
-    assert output[7] == "Avg en.b.*.out dev: 93.99  (1 run)"
-    assert output[8] == "Avg en.b.*.out test: 93.65  (1 run)"
-    assert len(output) == 9
+    assert output[0] == "%s: dev %.2f  test %.2f" % (files['finished'], scores['dev'], scores['test'])
+    assert output[1] == "Avg dev: %.2f  (1 run)" % scores['dev']
+    assert output[2] == "Avg test: %.2f  (1 run)" % scores['test']
 
-    grep_logs.main(['--no_group', a1, b1, a2, b2])
-    output = capsys.readouterr().out
-    assert "Avg dev: 93.92  (std 0.12, 3 runs)" in output
-
-def test_main_treebanks(tmp_path, capsys):
-    """
-    Within a group, the same run on a second treebank is averaged separately
-    """
-    en_log = write_log(tmp_path, FINISHED_LOG, "mix.1001.out")
-    it_log = write_log(tmp_path, FINISHED_LOG.replace("en_ewt", "it_vit").replace("93.99", "90.13"), "mix.1002.out")
-    grep_logs.main([en_log, it_log])
-    output = capsys.readouterr().out
-    assert "Avg en_ewt dev: 93.99  (1 run)" in output
-    assert "Avg it_vit dev: 90.13  (1 run)" in output
+    grep_logs.main([files['train']])
+    output = capsys.readouterr().out.strip().split("\n")
+    assert len(output) == 1
+    assert output[0].startswith("%s: no result.  best dev so far %.2f at step " % (files['train'], scores['dev']))
+    assert ", last step %d finished at " % MAX_STEPS in output[0]

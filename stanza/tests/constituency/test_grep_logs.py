@@ -6,50 +6,21 @@ messages it reads, so these tests train a tiny model for a few epochs,
 evaluate it on dev & test, and read the logs that produced
 """
 
-from contextlib import contextmanager
-import logging
 import os
 
 import pytest
 
-import stanza
 from stanza import Pipeline
 from stanza.models.constituency import parser_training
 from stanza.models.constituency import trainer
 from stanza.tests import *
+from stanza.tests.capture_logs import capture_log, concatenate
 from stanza.tests.constituency import test_trainer
 from stanza.utils.constituency import grep_logs
 
 pytestmark = [pytest.mark.pipeline, pytest.mark.travis]
 
 EPOCHS = 4
-
-@contextmanager
-def capture_log(filename):
-    """
-    Write the stanza logs to filename instead of stderr, in the format the stanza log handler uses
-    """
-    handler = logging.FileHandler(filename, encoding="utf-8")
-    handler.setFormatter(stanza.log_formatter)
-    logger = logging.getLogger('stanza')
-    has_stderr_handler = stanza.log_handler in logger.handlers
-    if has_stderr_handler:
-        logger.removeHandler(stanza.log_handler)
-    logger.addHandler(handler)
-    try:
-        yield
-    finally:
-        logger.removeHandler(handler)
-        handler.close()
-        if has_stderr_handler:
-            logger.addHandler(stanza.log_handler)
-
-def concatenate(output_filename, *filenames):
-    with open(output_filename, "w", encoding="utf-8") as fout:
-        for filename in filenames:
-            with open(filename, encoding="utf-8") as fin:
-                fout.write(fin.read())
-    return output_filename
 
 @pytest.fixture(scope="module")
 def logs(tmp_path_factory):
