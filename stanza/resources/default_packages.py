@@ -74,7 +74,7 @@ default_treebanks = {
     "lt":      "alksnis",
     "lv":      "lvtb",
     "lzh":     "kyoto",
-    "mr":      "ufal",
+    "mr":      "cmupan",
     "mt":      "mudt",
     "my":      "ucsy",
     "myv":     "jr",
