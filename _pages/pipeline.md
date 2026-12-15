@@ -31,6 +31,21 @@ To build and customize the pipeline, you can specify the options in the table be
 | {processor}_forward_charlm_path | - | - | For processors which use the pretrained charlm, path to load an alternate forward model.  For example, `pos_forward_charlm_path=abc.pt` to load the `abc.pt` pretrained forward charlm for the pos processor. |
 | {processor}_backward_charlm_path | - | - | For processors which use the pretrained charlm, path to load an alternate backward model.  For example, `pos_backward_charlm_path=abc.pt` to load the `abc.pt` pretrained backward charlm for the pos processor. |
 
+### Faster and more accurate packages
+
+In addition to `default`, most languages have two other packages which can be passed as `package`:
+
+| Package | Description |
+| :--- | :--- |
+| `default_fast` | Uses the models trained without a charlm where they exist, and leaves out the constituency parser, which is the slowest processor. |
+| `default_accurate` | Uses the charlm version of each model and, for languages where we have trained them, the transformer versions of the POS tagger, dependency parser, NER, constituency parser, and sentiment classifier. |
+
+```python
+nlp = stanza.Pipeline('en', package='default_accurate')
+```
+
+The transformer used by `default_accurate` for each language is listed in `TRANSFORMERS` in [stanza/resources/default_packages.py](https://github.com/stanfordnlp/stanza/blob/main/stanza/resources/default_packages.py).  The transformer is loaded through Hugging Face rather than downloaded with the Stanza models, so `default_accurate` is slower to load and run, and works best with a GPU.  See [Training with Transformer Embeddings](training_with_transformers.md) to train your own transformer-based models.
+
 ## Processors
 
 Processors are units of the neural pipeline that perform specific NLP functions and create different annotations for a [`Document`](data_objects.md#document). The neural pipeline supports the following processors:

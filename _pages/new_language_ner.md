@@ -362,7 +362,7 @@ If the Transformer helps (as expected), you can add it to the map in `stanza/res
 
 {% include alerts.html %}
 {{ note }}
-{{ "Not all HF Transformer models are integrated with our code yet.  If you encounter such a model, please let us know." }}
+{{ "Not all HF Transformer models are integrated with our code yet.  If you encounter such a model, please let us know." | markdownify }}
 {{ end }}
 
 In our experiment, the initial model scored `66.62` on the Daffodil

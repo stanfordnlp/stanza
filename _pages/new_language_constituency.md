@@ -357,8 +357,8 @@ relevant for training and testing.
 | --no_charlm | -- | -- | Turn off the charlm entirely |
 | --charlm_forward_file | str | depends on language | If you trained a charlm yourself, this will specify where the forward model is |
 | --charlm_backward_file | str | depends on language | If you trained a charlm yourself, this will specify where the backward model is |
-| --bert_model | str | depends on language | Which transformer to use.  Defaults are in [stanza/utils/training/common.py](https://github.com/stanfordnlp/stanza/blob/6b9ecae54bbb5b95d42c9732675180e3aa4653d3/stanza/utils/training/common.py) |
-| --no_bert | -- | -- | Turn off transformers entirely |
+| --bert_model | str | depends on language | Which transformer to use.  Defaults are in `TRANSFORMERS` in [stanza/resources/default_packages.py](https://github.com/stanfordnlp/stanza/blob/main/stanza/resources/default_packages.py).  See [Training with Transformer Embeddings](training_with_transformers.md) for more options |
+| --no_bert_model | -- | -- | Turn off transformers entirely |
 | Training Option | Type | Default | Description |
 | --epochs | int | 400 | How long to train |
 | --transition_scheme | str | IN_ORDER | IN_ORDER works best, TOP_DOWN works okay, others were all experimental and didn't really help |
