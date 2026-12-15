@@ -50,3 +50,20 @@ git clone https://github.com/stanfordnlp/stanza.git
 cd stanza
 pip install -e .
 ```
+
+### Transformer support
+
+The `default` models only need the packages installed along with Stanza.  The transformer-based models need Hugging Face's [transformers](https://github.com/huggingface/transformers) library, and the ones finetuned with [PEFT](https://github.com/huggingface/peft) also need `peft`.  This covers the models in the `default_accurate` package, all of the [coreference](coref.md) models, and any model you train with a transformer.  Both libraries are installed by the `transformers` extra:
+
+```bash
+pip install "stanza[transformers]"
+```
+
+For a source install, use `pip install -e ".[transformers]"` instead.  If you installed Stanza with conda, or want to add these to an existing install, you can also install them directly with `pip install transformers peft`.  Hugging Face's `tokenizers` library is installed as a dependency of `transformers`.
+
+{% include alerts.html %}
+{{ note }}
+{{ "The `stanza[tokenizers]` extra is unrelated to Hugging Face's `tokenizers` library.  It installs third-party word segmenters such as jieba, spaCy, and SudachiPy, which can be used as alternative tokenizers for some languages." | markdownify }}
+{{ end }}
+
+The transformer weights are not part of the Stanza model download.  They are downloaded from the Hugging Face Hub the first time a model that uses them is loaded, and stored in the Hugging Face cache rather than in `stanza_resources`.  The `HF_HOME` environment variable controls where that cache is.  See [Training with Transformer Embeddings](training_with_transformers.md#using-the-trained-model) for how this interacts with `download_method=None`.

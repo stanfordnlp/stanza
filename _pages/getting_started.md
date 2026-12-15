@@ -43,6 +43,11 @@ By default, all languages are shipped with a `default` package, which will be do
 nlp = stanza.Pipeline('de', processors='tokenize,mwt', package='gsd')
 ```
 
+Most languages also have a `default_accurate` package, which uses transformer-based models where we have trained them, and a `default_fast` package, which uses smaller models and leaves out the constituency parser.  The transformer models need extra Python packages; see [Transformer support](installation_usage.md#transformer-support).
+```python
+nlp = stanza.Pipeline('en', package='default_accurate')
+```
+
 In some cases, you may want to use a specific package for one processor, but remain `default` for the rest of the processors. This can be done with a dictionary-based `processors` argument. This example shows how to download and load the [NERProcessor](ner.md) trained on the Dutch `CoNLL02` dataset, but use `default` package for all other processors for Dutch:
 ```python
 nlp = stanza.Pipeline('nl', processors={'ner': 'conll02'})

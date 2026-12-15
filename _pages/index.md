@@ -69,6 +69,18 @@ You should be able to see all the annotations in the example by running the foll
 >>> print(doc.entities)
 ```
 
+For more accurate results, Stanza also provides models built on transformers such as Electra and XLM-RoBERTa.  These need a couple of extra Python packages, and are loaded with the `default_accurate` package:
+
+```bash
+pip install "stanza[transformers]"
+```
+
+```python
+>>> nlp = stanza.Pipeline('en', package='default_accurate')
+```
+
+These models run much faster on a GPU.  See [Transformer support](installation_usage.md#transformer-support) for installation details, and [Training with Transformer Embeddings](training_with_transformers.md) to train your own.
+
 For more details on how to use the neural network pipeline, please see our [Installation](installation_usage.md), [Getting Started Guide](getting_started.md), and [Tutorials](tutorials.md) pages.
 
 Aside from the neural pipeline, Stanza also provides the official Python wrapper for accessing the Java Stanford CoreNLP package. For more details, please see [Stanford CoreNLP Client](corenlp_client.md).
