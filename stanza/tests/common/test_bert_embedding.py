@@ -38,6 +38,14 @@ class TestLoadBert:
         assert model is not None
         assert tokenizer is not None
 
+    def test_hub_kernels_disabled(self):
+        """
+        load_bert turns off Hub kernels, so train() leaves the model's own layers in place
+        """
+        model, _ = load_bert(BERT_MODEL)
+        model.train()
+        assert not getattr(model, "use_kernels", False)
+
     def test_none_model_name_returns_none(self):
         model, tokenizer = load_bert(None)
         assert model is None

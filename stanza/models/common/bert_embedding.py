@@ -2,6 +2,7 @@ import math
 import logging
 from contextlib import contextmanager
 import numpy as np
+from packaging import version as pkg_version
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -143,11 +144,25 @@ def load_bert(model_name, tokenizer_kwargs=None, local_files_only=False, enable_
     if model_name:
         # such as: "vinai/phobert-base"
         try:
+            import transformers
             from transformers import AutoModel
         except ImportError:
             raise ImportError("Please install transformers library for BERT support! Try `pip install transformers`.")
+        # Hub kernels replace some of the model's layers, such as GELU on
+        # CUDA, with compiled kernels downloaded from the HuggingFace Hub,
+        # both when the model is loaded and whenever it switches between
+        # train and eval mode.  That makes training depend on whichever
+        # kernel the Hub serves, needs Hub access during training, and the
+        # kernels library adds a root logging handler, which doubles every
+        # line from our logger.
+        # Recent versions of transformers turn them on by default, so we
+        # turn them off.  from_pretrained accepts use_kernels starting
+        # with transformers 4.53.0.
+        model_kwargs = {}
+        if pkg_version.parse(transformers.__version__) >= pkg_version.parse("4.53.0"):
+            model_kwargs["use_kernels"] = False
         with explain_gated_repo(model_name):
-            bert_model = AutoModel.from_pretrained(model_name, local_files_only=local_files_only)
+            bert_model = AutoModel.from_pretrained(model_name, local_files_only=local_files_only, **model_kwargs)
         bert_tokenizer = load_tokenizer(model_name, tokenizer_kwargs=tokenizer_kwargs, local_files_only=local_files_only)
         if enable_gradient_checkpointing:
             bert_model.gradient_checkpointing_enable()
