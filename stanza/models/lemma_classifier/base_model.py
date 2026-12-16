@@ -68,7 +68,7 @@ class LemmaClassifier(ABC, nn.Module):
         return predicted_class
 
     @staticmethod
-    def from_checkpoint(checkpoint, args=None):
+    def from_checkpoint(checkpoint, args=None, foundation_cache=None):
         model_type = ModelType[checkpoint['model_type']]
         if model_type is ModelType.LSTM:
             # TODO: if anyone can suggest a way to avoid this circular import
@@ -115,7 +115,8 @@ class LemmaClassifier(ABC, nn.Module):
                                                    transformer_name=bert_model,
                                                    label_decoder=checkpoint['label_decoder'],
                                                    target_words=set(checkpoint['target_words']),
-                                                   target_upos=set(checkpoint['target_upos']))
+                                                   target_upos=set(checkpoint['target_upos']),
+                                                   foundation_cache=foundation_cache)
         else:
             raise ValueError("Unknown model type %s" % model_type)
 
@@ -126,7 +127,7 @@ class LemmaClassifier(ABC, nn.Module):
         return model
 
     @staticmethod
-    def load(filename, args=None):
+    def load(filename, args=None, foundation_cache=None):
         try:
             checkpoint = torch.load(filename, lambda storage, loc: storage, weights_only=True)
         except BaseException:
@@ -135,4 +136,4 @@ class LemmaClassifier(ABC, nn.Module):
 
         logger.debug("Loading LemmaClassifier model from %s", filename)
 
-        return LemmaClassifier.from_checkpoint(checkpoint, args=args)
+        return LemmaClassifier.from_checkpoint(checkpoint, args=args, foundation_cache=foundation_cache)
