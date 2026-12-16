@@ -741,6 +741,25 @@ TRANSFORMERS = {
     # it seems bertic wins by a little bit
     "hr": "classla/bcms-bertic",
 
+    # Hungarian
+    # tested on hu_szeged, using no charlm, so the comparison
+    # is between the pretrained word vectors alone and adding huBERT
+    #   POS                        dev                           test
+    #                    UPOS  UFeats  AllTags         UPOS  UFeats  AllTags
+    # no transformer    96.79   94.04    93.36        96.30   93.58    92.93
+    # hubert-base-cc    97.99   96.08    95.55        97.29   96.06    95.47
+    #
+    #   depparse                   dev                 test
+    #                          UAS     LAS          UAS     LAS
+    # no transformer          83.29   78.44        83.09   77.16
+    # hubert-base-cc          91.23   86.80        91.22   86.16
+    #
+    # other Hungarian transformers which were considered:
+    #   HIL-RoBERTa and HILBERT are gated behind a registration form
+    #   NYTK/PULI-BERT-Large is CC BY-NC
+    #   HPLT/hplt_bert_base_hu needs trust_remote_code, and was not tried
+    "hu": "SZTAKI-HLT/hubert-base-cc",
+
     # https://huggingface.co/xlm-roberta-base
     # Scores by entity for armtdp NER on 18 labels:
     # no bert : 86.68
@@ -1050,6 +1069,9 @@ TRANSFORMER_NICKNAMES = {
 
     # hr - Croatian - mixed Bosnian, Croatian, Montenegrin and Serbian
     "classla/bcms-bertic": "bcms-bertic",
+
+    # hu
+    "SZTAKI-HLT/hubert-base-cc": "sztaki-hubert",
 
     # hy
     "xlm-roberta-base": "xlm-roberta-base",
