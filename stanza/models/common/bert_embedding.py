@@ -243,11 +243,13 @@ def load_tokenizer(model_name, tokenizer_kwargs=None, local_files_only=False):
         try:
             with explain_gated_repo(model_name):
                 bert_tokenizer = AutoTokenizer.from_pretrained(model_name, **bert_args)
-        except ValueError as e:
+        except (ValueError, TypeError) as e:
             # The vocabulary in tokenizer.json might not fit the class
             # named in tokenizer_config.json, such as the BPE
             # vocabularies of the sloberta models, which are named as
-            # CamembertTokenizer.
+            # CamembertTokenizer, and of EMBEDDIA/litlat-bert, which is
+            # named as XLMRobertaTokenizer.  Depending on the class,
+            # building it fails with a ValueError or a TypeError.
             # see https://github.com/huggingface/transformers/issues/44488
             if read_tokenizer_json(model_name, local_files_only) is None:
                 raise
