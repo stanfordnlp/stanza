@@ -1,3 +1,4 @@
+import json
 import math
 import logging
 from contextlib import contextmanager
@@ -58,6 +59,110 @@ def update_max_length(model_name, tokenizer):
                       ):
         tokenizer.model_max_length = 512
 
+
+def read_tokenizer_json(model_name, local_files_only=False):
+    """
+    The model's tokenizer.json as a tokenizers.Tokenizer, or None if it has none
+    """
+    from tokenizers import Tokenizer
+    from transformers.utils import cached_file
+
+    path = cached_file(model_name, "tokenizer.json", local_files_only=local_files_only,
+                       _raise_exceptions_for_missing_entries=False,
+                       _raise_exceptions_for_connection_errors=False)
+    if path is None:
+        return None
+    return Tokenizer.from_file(path)
+
+def prefix_space_settings(node):
+    """
+    Turn on the prefix space in each ByteLevel or Metaspace step of a pre-tokenizer state
+
+    This does what add_prefix_space=True does for the tokenizer
+    classes, so that each word given with is_split_into_words starts
+    with a space marker.  A Metaspace with prepend_scheme never is
+    left as it is
+    """
+    if isinstance(node, list):
+        return [prefix_space_settings(x) for x in node]
+    if not isinstance(node, dict):
+        return node
+    node = {key: prefix_space_settings(value) for key, value in node.items()}
+    if node.get("type") == "ByteLevel":
+        node["add_prefix_space"] = True
+    elif node.get("type") == "Metaspace" and node.get("prepend_scheme") == "first":
+        node["prepend_scheme"] = "always"
+    return node
+
+def set_prefix_space(backend):
+    """
+    Turn on the prefix space in the pre-tokenizer of a tokenizers.Tokenizer, in place
+    """
+    from tokenizers import Tokenizer
+
+    state = json.loads(backend.to_str())
+    if state.get("pre_tokenizer") is not None:
+        state["pre_tokenizer"] = prefix_space_settings(state["pre_tokenizer"])
+        backend.pre_tokenizer = Tokenizer.from_str(json.dumps(state)).pre_tokenizer
+
+def use_tokenizer_json_pre_tokenizer(tokenizer, model_name, local_files_only=False):
+    """
+    Give a loaded tokenizer the pre-tokenizer from the model's tokenizer.json
+
+    AutoTokenizer builds the tokenizer class named in
+    tokenizer_config.json, and in transformers 5 that class builds its
+    own pre-tokenizer rather than using the one in tokenizer.json.
+    These can split words differently.  For example,
+    DTAI-KULeuven/robbert-2023-dutch-large names RobertaTokenizer, but
+    its tokenizer.json splits words at punctuation before the
+    ByteLevel step, which RobertaTokenizer leaves out.  In
+    transformers 4, the tokenizer classes used the pre-tokenizer in
+    tokenizer.json, apart from add_prefix_space.
+
+    The pre-tokenizer from tokenizer.json is used with the prefix space
+    turned on, and everything else comes from the tokenizer class:
+    the normalizer, which follows tokenizer_config.json settings such
+    as do_lower_case, and the special tokens and other settings.
+
+    The tokenizer is left as it is if it has no tokenizers backend, if
+    the model has no tokenizer.json, or if the tokenizer.json has no
+    pre-tokenizer.  Some tokenizer.json files, such as those of
+    LLaMA 2 models, mark spaces in the normalizer and have no
+    pre-tokenizer, which only works with their own normalizer.
+    """
+    backend = getattr(tokenizer, "backend_tokenizer", None)
+    if backend is None:
+        return
+    file_tokenizer = read_tokenizer_json(model_name, local_files_only)
+    if file_tokenizer is None or file_tokenizer.pre_tokenizer is None:
+        return
+    set_prefix_space(file_tokenizer)
+    previous = json.loads(backend.to_str()).get("pre_tokenizer")
+    backend.pre_tokenizer = file_tokenizer.pre_tokenizer
+    if json.loads(backend.to_str()).get("pre_tokenizer") != previous:
+        logger.debug("Using the pre-tokenizer from tokenizer.json for %s in place of the one from its tokenizer class", model_name)
+
+def load_tokenizer_json(model_name, tokenizer_kwargs=None, local_files_only=False):
+    """
+    Build the tokenizer from the model's tokenizer.json as written,
+    except that each word gets a prefix space
+
+    TokenizersBackend reads tokenizer.json directly in transformers 5,
+    whatever class tokenizer_config.json names.  In transformers 4, the
+    same class is PreTrainedTokenizerFast.  It does not take
+    add_prefix_space, so the prefix space is set in the pre-tokenizer
+    here instead.
+    """
+    try:
+        from transformers import TokenizersBackend
+    except ImportError:
+        from transformers import PreTrainedTokenizerFast as TokenizersBackend
+
+    backend_args = dict(tokenizer_kwargs) if tokenizer_kwargs else dict()
+    backend_args['local_files_only'] = local_files_only
+    tokenizer = TokenizersBackend.from_pretrained(model_name, **backend_args)
+    set_prefix_space(tokenizer.backend_tokenizer)
+    return tokenizer
 
 class GatedTransformerError(OSError):
     """
@@ -121,18 +226,17 @@ def load_tokenizer(model_name, tokenizer_kwargs=None, local_files_only=False):
             with explain_gated_repo(model_name):
                 bert_tokenizer = AutoTokenizer.from_pretrained(model_name, **bert_args)
         except ValueError as e:
-            # some models on the hub are a BPE / PreTrainedTokenizerFast
-            # but are marked as CamembertTokenizer
+            # The vocabulary in tokenizer.json might not fit the class
+            # named in tokenizer_config.json, such as the BPE
+            # vocabularies of the sloberta models, which are named as
+            # CamembertTokenizer.
             # see https://github.com/huggingface/transformers/issues/44488
-            if model_name in ("cjvt/sloberta-sleng",
-                              "cjvt/sleng-bert",
-                              "EMBEDDIA/sloberta"):
-                from transformers import TokenizersBackend
-                backend_args = dict(tokenizer_kwargs) if tokenizer_kwargs else dict()
-                backend_args['local_files_only'] = local_files_only
-                bert_tokenizer = TokenizersBackend.from_pretrained(model_name, **backend_args)
-            else:
+            if read_tokenizer_json(model_name, local_files_only) is None:
                 raise
+            logger.debug("Could not build the tokenizer class named for %s (%s).  Building it from its tokenizer.json instead", model_name, e)
+            bert_tokenizer = load_tokenizer_json(model_name, tokenizer_kwargs, local_files_only)
+        else:
+            use_tokenizer_json_pre_tokenizer(bert_tokenizer, model_name, local_files_only)
         update_max_length(model_name, bert_tokenizer)
         if model_name == 'princeton-nlp/Sheared-LLaMA-1.3B':
             bert_tokenizer.pad_token = bert_tokenizer.eos_token
