@@ -135,4 +135,4 @@ class LemmaClassifier(ABC, nn.Module):
 
         logger.debug("Loading LemmaClassifier model from %s", filename)
 
-        return LemmaClassifier.from_checkpoint(checkpoint)
+        return LemmaClassifier.from_checkpoint(checkpoint, args=args)
