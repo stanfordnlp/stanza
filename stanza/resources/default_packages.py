@@ -764,7 +764,7 @@ TRANSFORMERS = {
     # Scores by entity for armtdp NER on 18 labels:
     # no bert : 86.68
     # xlm-roberta-base : 89.31
-    "hy": "xlm-roberta-base",
+    "hy": "FacebookAI/xlm-roberta-base",
 
     # Indonesian POS experiments: dev set of GSD
     # python3 stanza/utils/training/run_pos.py id_gsd --no_bert
@@ -838,7 +838,7 @@ TRANSFORMERS = {
     # none                   94.69          91.54          83.03     77.98
     # jnz/electra-ka         94.61          91.97          83.31     77.77
     # xlm-roberta-large      95.20          92.73          85.50     80.75
-    "ka": "xlm-roberta-large",
+    "ka": "FacebookAI/xlm-roberta-large",
 
     # could also try:
     # l3cube-pune/marathi-bert-v2
@@ -1012,6 +1012,18 @@ TRANSFORMER_LAYERS = {
     "vi": 7,
 }
 
+# Transformers which HuggingFace has moved under an organization.  The
+# old names still work on HuggingFace, and models trained before the
+# move may have been saved with them, so they are mapped to the new
+# names when choosing a nickname or sharing a loaded transformer
+TRANSFORMER_RENAMES = {
+    "bert-base-german-cased":       "google-bert/bert-base-german-cased",
+    "bert-base-multilingual-cased": "google-bert/bert-base-multilingual-cased",
+    "camembert-base":               "almanach/camembert-base",
+    "xlm-roberta-base":             "FacebookAI/xlm-roberta-base",
+    "xlm-roberta-large":            "FacebookAI/xlm-roberta-large",
+}
+
 TRANSFORMER_NICKNAMES = {
     # ar
     "asafaya/bert-base-arabic": "asafaya-bert",
@@ -1026,7 +1038,7 @@ TRANSFORMER_NICKNAMES = {
     "MaCoCu/BERTovski": "bertovski",
 
     # de
-    "bert-base-german-cased": "bert-base-german-cased",
+    "google-bert/bert-base-german-cased": "bert-base-german-cased",
     "dbmdz/bert-base-german-cased": "dbmdz-bert-german-cased",
     "german-nlp-group/electra-base-german-uncased": "german-nlp-electra",
 
@@ -1034,8 +1046,7 @@ TRANSFORMER_NICKNAMES = {
     "nlpaueb/bert-base-greek-uncased-v1": "greek-bert",
 
     # en
-    "bert-base-multilingual-cased": "mbert",
-    "xlm-roberta-large": "xlm-roberta-large",
+    "google-bert/bert-base-multilingual-cased": "mbert",
     "google/electra-large-discriminator": "electra-large",
     "microsoft/deberta-v3-large": "deberta-v3-large",
     "princeton-nlp/Sheared-LLaMA-1.3B": "sheared-llama-1b3",
@@ -1051,7 +1062,7 @@ TRANSFORMER_NICKNAMES = {
 
     # fr
     "benjamin/roberta-base-wechsel-french": "wechsel-roberta",
-    "camembert-base": "camembert-base",
+    "almanach/camembert-base": "camembert-base",
     "camembert/camembert-large": "camembert-large",
     "dbmdz/electra-base-french-europeana-cased-discriminator": "dbmdz-french-electra",
 
@@ -1074,7 +1085,7 @@ TRANSFORMER_NICKNAMES = {
     "SZTAKI-HLT/hubert-base-cc": "sztaki-hubert",
 
     # hy
-    "xlm-roberta-base": "xlm-roberta-base",
+    "FacebookAI/xlm-roberta-base": "xlm-roberta-base",
 
     # id
     "indolem/indobert-base-uncased":         "indobert",

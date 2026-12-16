@@ -10,6 +10,7 @@ import threading
 from stanza.models.common import bert_embedding
 from stanza.models.common.char_model import CharacterLanguageModel
 from stanza.models.common.pretrain import Pretrain
+from stanza.resources.default_packages import TRANSFORMER_RENAMES
 
 logger = logging.getLogger('stanza')
 
@@ -80,10 +81,15 @@ class FoundationCache:
         """
         Load a transformer only once
 
+        A transformer saved under a name HuggingFace has since moved, as
+        listed in TRANSFORMER_RENAMES, is loaded under its new name, so
+        models saved with either name share it
+
         Uses a lock for thread safety
         """
         if transformer_name is None:
             return None, None, None
+        transformer_name = TRANSFORMER_RENAMES.get(transformer_name, transformer_name)
         with self.lock:
             if transformer_name not in self.bert:
                 if local_files_only is None:
