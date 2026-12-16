@@ -1,5 +1,6 @@
 import math
 import logging
+from contextlib import contextmanager
 import numpy as np
 import torch
 import torch.nn as nn
@@ -52,6 +53,51 @@ def update_max_length(model_name, tokenizer):
         tokenizer.model_max_length = 512
 
 
+class GatedTransformerError(OSError):
+    """
+    A transformer is gated on HuggingFace, and the current user cannot download it
+
+    Gated models need a HuggingFace account which has accepted the
+    model's terms, and a login or token for that account
+    """
+    def __init__(self, model_name):
+        super().__init__(("%s is a gated model on HuggingFace.  To download it, you need a HuggingFace account which has accepted its terms:\n"
+                          "  1. Log in to https://huggingface.co and accept the model's terms at https://huggingface.co/%s\n"
+                          "  2. Log in on this machine with `hf auth login`, or set the HF_TOKEN environment variable to an access token for that account\n"
+                          "Then load the model again") % (model_name, model_name))
+        self.model_name = model_name
+
+def is_gated_repo_error(error):
+    """
+    Whether an error, or any error it was raised from, is a huggingface_hub GatedRepoError
+
+    transformers turns a GatedRepoError into an OSError raised from it,
+    so this follows the chain of causes rather than checking messages
+    """
+    from huggingface_hub.utils import GatedRepoError
+
+    seen = set()
+    while error is not None and id(error) not in seen:
+        if isinstance(error, GatedRepoError):
+            return True
+        seen.add(id(error))
+        error = error.__cause__ if error.__cause__ is not None else error.__context__
+    return False
+
+@contextmanager
+def explain_gated_repo(model_name):
+    """
+    Raise a GatedTransformerError if loading model_name fails because it is gated
+    """
+    try:
+        yield
+    except GatedTransformerError:
+        raise
+    except Exception as e:
+        if is_gated_repo_error(e):
+            raise GatedTransformerError(model_name) from e
+        raise
+
 def load_tokenizer(model_name, tokenizer_kwargs=None, local_files_only=False):
     if model_name:
         # note that use_fast is the default
@@ -66,7 +112,8 @@ def load_tokenizer(model_name, tokenizer_kwargs=None, local_files_only=False):
             bert_args.update(tokenizer_kwargs)
         bert_args['local_files_only'] = local_files_only
         try:
-            bert_tokenizer = AutoTokenizer.from_pretrained(model_name, **bert_args)
+            with explain_gated_repo(model_name):
+                bert_tokenizer = AutoTokenizer.from_pretrained(model_name, **bert_args)
         except ValueError as e:
             # some models on the hub are a BPE / PreTrainedTokenizerFast
             # but are marked as CamembertTokenizer
@@ -99,7 +146,8 @@ def load_bert(model_name, tokenizer_kwargs=None, local_files_only=False, enable_
             from transformers import AutoModel
         except ImportError:
             raise ImportError("Please install transformers library for BERT support! Try `pip install transformers`.")
-        bert_model = AutoModel.from_pretrained(model_name, local_files_only=local_files_only)
+        with explain_gated_repo(model_name):
+            bert_model = AutoModel.from_pretrained(model_name, local_files_only=local_files_only)
         bert_tokenizer = load_tokenizer(model_name, tokenizer_kwargs=tokenizer_kwargs, local_files_only=local_files_only)
         if enable_gradient_checkpointing:
             bert_model.gradient_checkpointing_enable()

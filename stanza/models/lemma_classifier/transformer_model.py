@@ -7,7 +7,7 @@ import logging
 from transformers import AutoTokenizer, AutoModel
 from typing import Mapping, List, Tuple, Any
 from torch.nn.utils.rnn import pad_packed_sequence, pack_padded_sequence, pad_sequence
-from stanza.models.common.bert_embedding import extract_bert_embeddings
+from stanza.models.common.bert_embedding import explain_gated_repo, extract_bert_embeddings
 from stanza.models.lemma_classifier.base_model import LemmaClassifier
 from stanza.models.lemma_classifier.constants import ModelType
 
@@ -34,8 +34,9 @@ class LemmaClassifierWithTransformer(LemmaClassifier):
 
         # Choose transformer
         self.transformer_name = transformer_name
-        self.tokenizer = AutoTokenizer.from_pretrained(transformer_name, use_fast=True, add_prefix_space=True)
-        self.add_unsaved_module("transformer", AutoModel.from_pretrained(transformer_name))
+        with explain_gated_repo(transformer_name):
+            self.tokenizer = AutoTokenizer.from_pretrained(transformer_name, use_fast=True, add_prefix_space=True)
+            self.add_unsaved_module("transformer", AutoModel.from_pretrained(transformer_name))
         config = self.transformer.config
 
         embedding_size = config.hidden_size
