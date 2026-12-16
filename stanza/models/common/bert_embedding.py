@@ -59,7 +59,7 @@ def load_tokenizer(model_name, tokenizer_kwargs=None, local_files_only=False):
             from transformers import AutoTokenizer
         except ImportError:
             raise ImportError("Please install transformers library for BERT support! Try `pip install transformers`.")
-        bert_args = BERT_ARGS.get(model_name, dict())
+        bert_args = dict(BERT_ARGS.get(model_name, dict()))
         if not model_name.startswith("vinai/phobert"):
             bert_args["add_prefix_space"] = True
         if tokenizer_kwargs:
