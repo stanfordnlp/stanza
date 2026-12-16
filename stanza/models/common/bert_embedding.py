@@ -75,7 +75,9 @@ def load_tokenizer(model_name, tokenizer_kwargs=None, local_files_only=False):
                               "cjvt/sleng-bert",
                               "EMBEDDIA/sloberta"):
                 from transformers import TokenizersBackend
-                bert_tokenizer = TokenizersBackend.from_pretrained(model_name)
+                backend_args = dict(tokenizer_kwargs) if tokenizer_kwargs else dict()
+                backend_args['local_files_only'] = local_files_only
+                bert_tokenizer = TokenizersBackend.from_pretrained(model_name, **backend_args)
             else:
                 raise
         update_max_length(model_name, bert_tokenizer)
