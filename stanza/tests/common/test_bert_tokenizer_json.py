@@ -12,7 +12,7 @@ import os
 
 import pytest
 
-from tokenizers import Tokenizer, decoders, models, normalizers, pre_tokenizers, processors, trainers
+from tokenizers import Regex, Tokenizer, decoders, models, normalizers, pre_tokenizers, processors, trainers
 from transformers import AutoTokenizer
 
 from stanza.models.common.bert_embedding import load_tokenizer, prefix_space_settings, read_tokenizer_json
@@ -104,6 +104,21 @@ def model_dirs(tmp_path_factory):
     bert = train_wordpiece(normalizers.BertNormalizer(lowercase=False, strip_accents=False), pre_tokenizers.WhitespaceSplit())
     dirs["bert"] = write_model(base / "bert", bert, {"tokenizer_class": "BertTokenizer", "do_lower_case": True, "model_max_length": 512})
 
+    # like AiLab-IMCS-UL/lv-deberta-base: Metaspace marks the spaces,
+    # and a ByteLevel step at the end only encodes the bytes
+    latvian = Tokenizer(models.BPE())
+    latvian.pre_tokenizer = pre_tokenizers.Sequence([pre_tokenizers.Metaspace(replacement="\u2581", prepend_scheme="always", split=True),
+                                                     pre_tokenizers.Split(Regex("\u2581{0,1}\\d{1}"), behavior="isolated"),
+                                                     pre_tokenizers.Split(Regex("\u2581{0,1}[^\\w\u2581]"), behavior="isolated"),
+                                                     pre_tokenizers.ByteLevel(add_prefix_space=False, use_regex=False)])
+    latvian.decoder = decoders.ByteLevel()
+    latvian.train_from_iterator(TEXT, trainers.BpeTrainer(vocab_size=400, special_tokens=["[PAD]", "[UNK]", "[CLS]", "[SEP]", "[MASK]"],
+                                                          initial_alphabet=pre_tokenizers.ByteLevel.alphabet()))
+    latvian.post_processor = processors.BertProcessing(("[SEP]", latvian.token_to_id("[SEP]")), ("[CLS]", latvian.token_to_id("[CLS]")))
+    dirs["latvian"] = write_model(base / "latvian", latvian,
+                                  {"tokenizer_class": "PreTrainedTokenizerFast", "model_max_length": 512,
+                                   "cls_token": "[CLS]", "sep_token": "[SEP]", "pad_token": "[PAD]", "unk_token": "[UNK]", "mask_token": "[MASK]"})
+
     # a tokenizer.json with no pre-tokenizer, as with LLaMA 2 models,
     # which mark spaces in the normalizer instead
     no_pre = train_wordpiece(normalizers.BertNormalizer(lowercase=False, strip_accents=False), None)
@@ -166,6 +181,20 @@ def test_equivalent_pre_tokenizer(model_dirs):
     assert state(tokenizer)["pre_tokenizer"]["type"] == "Metaspace"
     assert word_pieces(tokenizer, WORDS) == file_pieces(path, WORDS)
 
+def test_byte_level_after_metaspace(model_dirs):
+    """
+    When Metaspace marks the spaces, a ByteLevel step after it is left
+    as it is, so no piece is a bare space marker
+    """
+    path = model_dirs["latvian"]
+    tokenizer = load_tokenizer(path)
+    words = ["auto's", "zo'n", "1.000,50", "café", "?!"]
+    pieces = word_pieces(tokenizer, words)
+    assert pieces == file_pieces(path, words)
+    assert "\u0120" not in pieces
+    pre_tokenizer = state(tokenizer)["pre_tokenizer"]
+    assert pre_tokenizer["pretokenizers"][3]["add_prefix_space"] is False
+
 def test_keeps_class_normalizer(model_dirs):
     """
     The normalizer from the named class is kept, as it follows
@@ -210,15 +239,31 @@ def test_no_tokenizer_json(tmp_path):
     assert read_tokenizer_json(str(tmp_path)) is None
 
 def test_prefix_space_settings():
+    """
+    The prefix space is turned on in the first ByteLevel or Metaspace step only
+    """
     pre_tokenizer = {"type": "Sequence",
                      "pretokenizers": [{"type": "Whitespace"},
                                        {"type": "ByteLevel", "add_prefix_space": False, "trim_offsets": True, "use_regex": True},
-                                       {"type": "Metaspace", "replacement": "▁", "prepend_scheme": "first", "split": True},
-                                       {"type": "Metaspace", "replacement": "▁", "prepend_scheme": "never", "split": True}]}
+                                       {"type": "Punctuation", "behavior": "Isolated"}]}
     result = prefix_space_settings(pre_tokenizer)
     assert result["pretokenizers"][0] == {"type": "Whitespace"}
     assert result["pretokenizers"][1]["add_prefix_space"] is True
-    assert result["pretokenizers"][2]["prepend_scheme"] == "always"
-    assert result["pretokenizers"][3]["prepend_scheme"] == "never"
+    assert result["pretokenizers"][2] == {"type": "Punctuation", "behavior": "Isolated"}
     # the original state is not changed
     assert pre_tokenizer["pretokenizers"][1]["add_prefix_space"] is False
+
+    pre_tokenizer = {"type": "Sequence",
+                     "pretokenizers": [{"type": "Metaspace", "replacement": "\u2581", "prepend_scheme": "first", "split": True},
+                                       {"type": "ByteLevel", "add_prefix_space": False, "trim_offsets": True, "use_regex": False}]}
+    result = prefix_space_settings(pre_tokenizer)
+    assert result["pretokenizers"][0]["prepend_scheme"] == "always"
+    assert result["pretokenizers"][1]["add_prefix_space"] is False
+
+    pre_tokenizer = {"type": "Sequence",
+                     "pretokenizers": [{"type": "Metaspace", "replacement": "\u2581", "prepend_scheme": "never", "split": True},
+                                       {"type": "ByteLevel", "add_prefix_space": False, "trim_offsets": True, "use_regex": False}]}
+    assert prefix_space_settings(pre_tokenizer) == pre_tokenizer
+
+    pre_tokenizer = {"type": "ByteLevel", "add_prefix_space": False, "trim_offsets": True, "use_regex": True}
+    assert prefix_space_settings(pre_tokenizer)["add_prefix_space"] is True
