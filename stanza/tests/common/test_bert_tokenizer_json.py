@@ -13,6 +13,7 @@ import os
 import pytest
 
 from tokenizers import Tokenizer, decoders, models, normalizers, pre_tokenizers, processors, trainers
+from transformers import AutoTokenizer
 
 from stanza.models.common.bert_embedding import load_tokenizer, prefix_space_settings, read_tokenizer_json
 
@@ -179,10 +180,16 @@ def test_keeps_class_normalizer(model_dirs):
 def test_no_file_pre_tokenizer(model_dirs):
     """
     If tokenizer.json has no pre-tokenizer, the class's pre-tokenizer is kept
+
+    Which pre-tokenizer the class has here depends on the transformers
+    version: BertTokenizer in transformers 5 builds a BertPreTokenizer,
+    whereas BertTokenizerFast in transformers 4 keeps the empty one
+    from tokenizer.json
     """
     path = model_dirs["no_pre_tokenizer"]
     tokenizer = load_tokenizer(path)
-    assert state(tokenizer)["pre_tokenizer"]["type"] == "BertPreTokenizer"
+    named = AutoTokenizer.from_pretrained(path, add_prefix_space=True)
+    assert state(tokenizer)["pre_tokenizer"] == state(named)["pre_tokenizer"]
 
 def test_rebuilds_mismatched_model_type(model_dirs):
     """
