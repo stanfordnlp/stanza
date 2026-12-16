@@ -23,6 +23,9 @@ TEXT = ["De auto's van zo'n man, d.w.z. 1.000,50 euro, gaan naar het café.",
         "Dit is een e-mail over COVID19 en de ruïne van het kasteel.",
         "The quick brown fox jumps over the lazy dog's back."] * 20
 
+GREEK_TEXT = ["καὶ οἱ Πάρθων δὲ βασιλεῖς ἐαρίζουσι μὲν ἐν Ῥάγαις , χειμάζουσι δὲ ἐν Βαβυλῶνι , ... τὸ λεῖπον τοῦ ἐνιαυτοῦ .",
+              "χρῆται δὲ αὐταῖς καὶ παλλακίσιν ὁ βασιλεύς ... διὰ τῆς τῶν μηλοφόρων αὐλῆς ."] * 20
+
 ROBERTA_CONFIG = {
     "tokenizer_class": "RobertaTokenizer",
     "add_prefix_space": False,
@@ -130,6 +133,19 @@ def model_dirs(tmp_path_factory):
                                                           special_tokens=[("<s>", 0), ("</s>", 2)])
     dirs["litlat"] = write_model(base / "litlat", litlat, dict(ROBERTA_CONFIG, tokenizer_class="XLMRobertaTokenizer"))
 
+    # like lgessler/microbert-ancient-greek-m: NFD and lowercasing which
+    # keep the accents, and a Whitespace pre-tokenizer, named as a
+    # BertTokenizer, whose BertNormalizer would strip the accents
+    greek = Tokenizer(models.WordPiece(unk_token="[UNK]", max_input_chars_per_word=100))
+    greek.normalizer = normalizers.Sequence([normalizers.NFD(), normalizers.Lowercase()])
+    greek.pre_tokenizer = pre_tokenizers.Whitespace()
+    greek.train_from_iterator(GREEK_TEXT, trainers.WordPieceTrainer(vocab_size=300, special_tokens=["[PAD]", "[CLS]", "[SEP]", "[UNK]", "[MASK]"]))
+    greek.post_processor = processors.TemplateProcessing(single="[CLS] $A [SEP]", pair="[CLS] $A [SEP] $B:1 [SEP]:1",
+                                                         special_tokens=[("[CLS]", greek.token_to_id("[CLS]")), ("[SEP]", greek.token_to_id("[SEP]"))])
+    dirs["greek"] = write_model(base / "greek", greek,
+                                {"tokenizer_class": "BertTokenizer", "do_lower_case": True, "strip_accents": None, "tokenize_chinese_chars": True,
+                                 "unk_token": "[UNK]", "sep_token": "[SEP]", "pad_token": "[PAD]", "cls_token": "[CLS]", "mask_token": "[MASK]"})
+
     # a tokenizer.json with no pre-tokenizer, as with LLaMA 2 models,
     # which mark spaces in the normalizer instead
     no_pre = train_wordpiece(normalizers.BertNormalizer(lowercase=False, strip_accents=False), None)
@@ -205,6 +221,20 @@ def test_byte_level_after_metaspace(model_dirs):
     assert "\u0120" not in pieces
     pre_tokenizer = state(tokenizer)["pre_tokenizer"]
     assert pre_tokenizer["pretokenizers"][3]["add_prefix_space"] is False
+
+def test_uses_file_normalizer(model_dirs):
+    """
+    A tokenizer.json normalizer which is not a BertNormalizer is used
+    in place of the BertNormalizer the named class builds, so the
+    accents are kept, and the Whitespace pre-tokenizer keeps ... together
+    """
+    path = model_dirs["greek"]
+    tokenizer = load_tokenizer(path)
+    assert state(tokenizer)["normalizer"]["type"] == "Sequence"
+    assert state(tokenizer)["pre_tokenizer"]["type"] == "Whitespace"
+    words = ["βασιλεῖς", "Ῥάγαις", "...", "λεῖπον"]
+    assert word_pieces(tokenizer, words) == file_pieces(path, words)
+    assert "..." in word_pieces(tokenizer, words)
 
 def test_keeps_class_normalizer(model_dirs):
     """
