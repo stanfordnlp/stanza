@@ -6,6 +6,7 @@ import os
 import logging
 
 from stanza.models.lemma_classifier.evaluate_models import main as evaluate_main
+from stanza.models.common.utils import bert_model_name
 
 
 logger = logging.getLogger('stanza.lemmaclassifier')
@@ -54,7 +55,7 @@ def main():
     parser.add_argument("--charlm_backward_file", type=str, default=os.path.join(os.path.dirname(__file__), "charlm_files", "1billion_backwards.pt"), help="Path to backward charlm file")
     parser.add_argument("--save_name", type=str, default=os.path.join(os.path.dirname(__file__), "saved_models", "lemma_classifier_model.pt"), help="Path to model save file")
     parser.add_argument("--model_type", type=str, default="roberta", help="Which transformer to use ('bert' or 'roberta' or 'lstm')")
-    parser.add_argument("--bert_model", type=str, default=None, help="Use a specific transformer instead of the default bert/roberta")
+    parser.add_argument("--bert_model", type=bert_model_name, default=None, help="Use a specific transformer instead of the default bert/roberta")
     parser.add_argument("--eval_file", type=str, help="path to evaluation file")
 
     # Args specific to several model eval

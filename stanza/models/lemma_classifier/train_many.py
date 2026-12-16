@@ -8,6 +8,7 @@ import os
 from stanza.models.lemma_classifier.train_lstm_model import main as train_lstm_main
 from stanza.models.lemma_classifier.train_transformer_model import main as train_tfmr_main
 from stanza.models.lemma_classifier.constants import DEFAULT_BATCH_SIZE
+from stanza.models.common.utils import bert_model_name
 
 
 change_params_map = {
@@ -129,7 +130,7 @@ def main():
     parser.add_argument("--eval_file", type=str, default=os.path.join(os.path.dirname(__file__), "data", "processed_ud_en", "combined_dev.txt"), help="Path to dev file used to evaluate model for saves")
     # Tfmr-specific args
     parser.add_argument("--model_type", type=str, default="roberta", help="Which transformer to use ('bert' or 'roberta')")
-    parser.add_argument("--bert_model", type=str, default=None, help="Use a specific transformer instead of the default bert/roberta")
+    parser.add_argument("--bert_model", type=bert_model_name, default=None, help="Use a specific transformer instead of the default bert/roberta")
     parser.add_argument("--loss_fn", type=str, default="weighted_bce", help="Which loss function to train with (e.g. 'ce' or 'weighted_bce')")
     # Multi-model train args
     parser.add_argument("--multi_train_type", type=str, default="lstm", help="Whether you are attempting to multi-train an LSTM or transformer")

@@ -38,6 +38,7 @@ import logging
 from stanza.models.common.bert_embedding import fix_blank_tokens, load_tokenizer, tokenize_manual
 from stanza.models.constituency import tree_reader
 from stanza.resources.default_packages import TRANSFORMERS
+from stanza.models.common.utils import bert_model_name
 
 logger = logging.getLogger('stanza')
 
@@ -161,7 +162,7 @@ HEADER = ("| treebank | transformer | sentences | words | pieces/word | multi-pi
 def main(args=None):
     parser = argparse.ArgumentParser(description="Count the transformer pieces per word in constituency treebanks")
     parser.add_argument('filenames', nargs='+', help='Treebank files to read')
-    parser.add_argument('--bert_model', default=None, help='Transformer to use for every file.  Default is the transformer for the language of each file')
+    parser.add_argument('--bert_model', type=bert_model_name, default=None, help='Transformer to use for every file.  Default is the transformer for the language of each file')
     parser.add_argument('--show', type=int, default=0, help='Show this many of the most frequent multi-piece words for each file')
     args = parser.parse_args(args=args)
 

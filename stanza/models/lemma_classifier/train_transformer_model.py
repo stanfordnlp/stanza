@@ -14,7 +14,7 @@ import torch.optim as optim
 from stanza.models.lemma_classifier.base_trainer import BaseLemmaClassifierTrainer
 from stanza.models.lemma_classifier.constants import DEFAULT_BATCH_SIZE
 from stanza.models.lemma_classifier.transformer_model import LemmaClassifierWithTransformer
-from stanza.models.common.utils import default_device
+from stanza.models.common.utils import bert_model_name, default_device
 
 logger = logging.getLogger('stanza.lemmaclassifier')
 
@@ -84,7 +84,7 @@ def main(args=None, predefined_args=None):
     parser.add_argument("--num_epochs", type=float, default=10, help="Number of training epochs")
     parser.add_argument("--train_file", type=str, default=os.path.join(os.path.dirname(os.path.dirname(__file__)), "test_sets", "combined_train.txt"), help="Full path to training file")
     parser.add_argument("--model_type", type=str, default="roberta", help="Which transformer to use ('bert' or 'roberta')")
-    parser.add_argument("--bert_model", type=str, default=None, help="Use a specific transformer instead of the default bert/roberta")
+    parser.add_argument("--bert_model", type=bert_model_name, default=None, help="Use a specific transformer instead of the default bert/roberta")
     parser.add_argument("--loss_fn", type=str, default="weighted_bce", help="Which loss function to train with (e.g. 'ce' or 'weighted_bce')")
     parser.add_argument("--batch_size", type=int, default=DEFAULT_BATCH_SIZE, help="Number of examples to include in each batch")
     parser.add_argument("--eval_file", type=str, default=os.path.join(os.path.dirname(os.path.dirname(__file__)), "test_sets", "combined_dev.txt"), help="Path to dev file used to evaluate model for saves")

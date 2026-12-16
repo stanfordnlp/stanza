@@ -19,6 +19,7 @@ from stanza.models.classifiers.utils import WVType, ExtraVectors, ModelType
 from stanza.models.common.peft_config import add_peft_args, resolve_peft_args
 
 from stanza.utils.confusion import format_confusion, confusion_to_accuracy, confusion_to_macro_f1
+from stanza.models.common.utils import bert_model_name
 
 
 class Loss(Enum):
@@ -227,7 +228,7 @@ def build_argparse():
     parser.add_argument('--use_elmo', dest='use_elmo', default=False, action='store_true', help='Use an elmo model as a source of parameters')
     parser.add_argument('--elmo_projection', type=int, default=None, help='Project elmo to this many dimensions')
 
-    parser.add_argument('--bert_model', type=str, default=None, help="Use an external bert model (requires the transformers package)")
+    parser.add_argument('--bert_model', type=bert_model_name, default=None, help="Use an external bert model (requires the transformers package)")
     parser.add_argument('--no_bert_model', dest='bert_model', action="store_const", const=None, help="Don't use bert")
     parser.add_argument('--bert_finetune', default=False, action='store_true', help="Finetune the Bert model")
     parser.add_argument('--bert_learning_rate', default=0.01, type=float, help='Scale the learning rate for transformer finetuning by this much')

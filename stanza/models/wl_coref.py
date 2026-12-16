@@ -52,7 +52,7 @@ import time
 import numpy as np  # type: ignore
 import torch        # type: ignore
 
-from stanza.models.common.utils import set_random_seed
+from stanza.models.common.utils import bert_model_name, set_random_seed
 from stanza.models.coref.model import CorefModel
 
 
@@ -103,8 +103,7 @@ if __name__ == "__main__":
                            help="Adjust the dummy mix")
     argparser.add_argument("--bert_finetune_begin_epoch", type=float,
                            help="Adjust the bert finetune begin epoch")
-    argparser.add_argument("--bert_model", type=str,
-                           help="Use this transformer for the given experiment")
+    argparser.add_argument("--bert_model", type=bert_model_name, help="Use this transformer for the given experiment")
     argparser.add_argument("--warm_start", action="store_true",
                            help="If set, the training will resume from the"
                                 " last checkpoint saved if any. Ignored in"

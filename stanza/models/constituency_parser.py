@@ -170,7 +170,7 @@ import stanza
 from stanza.models.common import constant
 from stanza.models.common import utils
 from stanza.models.common.peft_config import add_peft_args, resolve_peft_args
-from stanza.models.common.utils import NONLINEARITY
+from stanza.models.common.utils import NONLINEARITY, bert_model_name
 from stanza.models.constituency import parser_training
 from stanza.models.constituency import retagging
 from stanza.models.constituency.lstm_model import ConstituencyComposition, SentenceBoundary, StackHistory
@@ -199,7 +199,7 @@ def build_argparse():
 
     # BERT helps a lot and actually doesn't slow things down too much
     # for VI, for example, use vinai/phobert-base
-    parser.add_argument('--bert_model', type=str, default=None, help="Use an external bert model (requires the transformers package)")
+    parser.add_argument('--bert_model', type=bert_model_name, default=None, help="Use an external bert model (requires the transformers package)")
     parser.add_argument('--no_bert_model', dest='bert_model', action="store_const", const=None, help="Don't use bert")
     parser.add_argument('--bert_hidden_layers', type=int, default=4, help="How many layers of hidden state to use from the transformer")
     parser.add_argument('--bert_hidden_layers_original', action='store_const', const=None, dest='bert_hidden_layers', help='Use layers 2,3,4 of the Bert embedding')

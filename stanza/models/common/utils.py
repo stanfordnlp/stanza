@@ -35,6 +35,38 @@ from stanza.resources.default_packages import TRANSFORMER_NICKNAMES, TRANSFORMER
 
 logger = logging.getLogger('stanza')
 
+def bert_model_name(name):
+    """
+    Turn a transformer nickname from TRANSFORMER_NICKNAMES into the transformer's full name
+
+    For example, sztaki-hubert becomes SZTAKI-HLT/hubert-base-cc.
+    This is meant as the type of a --bert_model argument, so that the
+    full name is what gets saved with a model.
+
+    A name HuggingFace has moved under an organization, such as
+    xlm-roberta-large, becomes its new name from TRANSFORMER_RENAMES,
+    such as FacebookAI/xlm-roberta-large.
+
+    These are returned as given, so any transformer on HuggingFace or
+    on disk can still be used:
+      a path which exists on disk
+      a full name in TRANSFORMER_NICKNAMES
+      a name which is not a nickname
+
+    Each nickname belongs to one transformer, which
+    test_bert_model_name checks
+    """
+    if name is None or os.path.exists(name):
+        return name
+    if name in TRANSFORMER_RENAMES:
+        return TRANSFORMER_RENAMES[name]
+    if name in TRANSFORMER_NICKNAMES:
+        return name
+    for full_name, nickname in TRANSFORMER_NICKNAMES.items():
+        if nickname == name:
+            return full_name
+    return name
+
 def save_torch_file(params, filename):
     """
     torch.save params to filename without leaving a partial file if the save fails

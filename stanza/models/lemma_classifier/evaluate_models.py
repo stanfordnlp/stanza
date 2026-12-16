@@ -19,7 +19,7 @@ import torch.nn as nn
 
 import stanza
 
-from stanza.models.common.utils import default_device
+from stanza.models.common.utils import bert_model_name, default_device
 from stanza.models.lemma_classifier import utils
 from stanza.models.lemma_classifier.base_model import LemmaClassifier
 from stanza.models.lemma_classifier.lstm_model import LemmaClassifierLSTM
@@ -203,7 +203,7 @@ def main(args=None, predefined_args=None):
     parser.add_argument("--save_dir", type=str, default="saved_models/lemma_classifier", help="Which directory for saving lemma classifiers")
     parser.add_argument("--save_name", type=str, default="lemma_classifier_model.pt", help="Path to model save file")
     parser.add_argument("--model_type", type=str, default="roberta", help="Which transformer to use ('bert' or 'roberta' or 'lstm')")
-    parser.add_argument("--bert_model", type=str, default=None, help="Use a specific transformer instead of the default bert/roberta")
+    parser.add_argument("--bert_model", type=bert_model_name, default=None, help="Use a specific transformer instead of the default bert/roberta")
     parser.add_argument("--eval_file", type=str, help="path to evaluation file")
 
     args = parser.parse_args(args) if not predefined_args else predefined_args
