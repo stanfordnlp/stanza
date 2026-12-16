@@ -123,30 +123,39 @@ def set_prefix_space(backend):
         state["pre_tokenizer"] = prefix_space_settings(state["pre_tokenizer"])
         backend.pre_tokenizer = Tokenizer.from_str(json.dumps(state)).pre_tokenizer
 
-def use_tokenizer_json_pre_tokenizer(tokenizer, model_name, local_files_only=False):
+def use_tokenizer_json_pipeline(tokenizer, model_name, local_files_only=False):
     """
-    Give a loaded tokenizer the pre-tokenizer from the model's tokenizer.json
+    Give a loaded tokenizer the normalizer and pre-tokenizer from the model's tokenizer.json
 
     AutoTokenizer builds the tokenizer class named in
     tokenizer_config.json, and in transformers 5 that class builds its
-    own pre-tokenizer rather than using the one in tokenizer.json.
-    These can split words differently.  For example,
-    DTAI-KULeuven/robbert-2023-dutch-large names RobertaTokenizer, but
-    its tokenizer.json splits words at punctuation before the
-    ByteLevel step, which RobertaTokenizer leaves out.  In
-    transformers 4, the tokenizer classes used the pre-tokenizer in
-    tokenizer.json, apart from add_prefix_space.
+    own normalizer and pre-tokenizer rather than using the ones in
+    tokenizer.json.  These can split words differently from
+    pretraining.  For example:
+
+      DTAI-KULeuven/robbert-2023-dutch-large names RobertaTokenizer,
+      but its tokenizer.json splits words at punctuation before the
+      ByteLevel step, which RobertaTokenizer leaves out
+
+      lgessler/microbert-ancient-greek-m names BertTokenizer, but its
+      tokenizer.json normalizes with NFD and lowercasing and keeps the
+      accents, whereas the BertNormalizer which BertTokenizer builds
+      strips them
 
     The pre-tokenizer from tokenizer.json is used with the prefix space
-    turned on, and everything else comes from the tokenizer class:
-    the normalizer, which follows tokenizer_config.json settings such
-    as do_lower_case, and the special tokens and other settings.
+    turned on.  The normalizer from tokenizer.json is used as well,
+    unless both it and the class's normalizer are BertNormalizers, in
+    which case the class's is kept, as it follows tokenizer_config.json
+    settings such as do_lower_case.  This is how the tokenizer classes
+    in transformers 4 used tokenizer.json.  The special tokens and other
+    settings come from the tokenizer class.
 
     The tokenizer is left as it is if it has no tokenizers backend, if
     the model has no tokenizer.json, or if the tokenizer.json has no
     pre-tokenizer.  Some tokenizer.json files, such as those of
     LLaMA 2 models, mark spaces in the normalizer and have no
-    pre-tokenizer, which only works with their own normalizer.
+    pre-tokenizer, which only works with the normalizer and
+    pre-tokenizer from the same place.
     """
     backend = getattr(tokenizer, "backend_tokenizer", None)
     if backend is None:
@@ -155,10 +164,20 @@ def use_tokenizer_json_pre_tokenizer(tokenizer, model_name, local_files_only=Fal
     if file_tokenizer is None or file_tokenizer.pre_tokenizer is None:
         return
     set_prefix_space(file_tokenizer)
-    previous = json.loads(backend.to_str()).get("pre_tokenizer")
+    previous = json.loads(backend.to_str())
+
     backend.pre_tokenizer = file_tokenizer.pre_tokenizer
-    if json.loads(backend.to_str()).get("pre_tokenizer") != previous:
-        logger.debug("Using the pre-tokenizer from tokenizer.json for %s in place of the one from its tokenizer class", model_name)
+    file_normalizer = json.loads(file_tokenizer.to_str()).get("normalizer")
+    class_normalizer = previous.get("normalizer")
+    both_bert = (file_normalizer is not None and class_normalizer is not None and
+                 file_normalizer.get("type") == "BertNormalizer" and class_normalizer.get("type") == "BertNormalizer")
+    if not both_bert:
+        backend.normalizer = file_tokenizer.normalizer
+
+    current = json.loads(backend.to_str())
+    for part in ("normalizer", "pre_tokenizer"):
+        if current.get(part) != previous.get(part):
+            logger.debug("Using the %s from tokenizer.json for %s in place of the one from its tokenizer class", part, model_name)
 
 def load_tokenizer_json(model_name, tokenizer_kwargs=None, local_files_only=False):
     """
@@ -256,7 +275,7 @@ def load_tokenizer(model_name, tokenizer_kwargs=None, local_files_only=False):
             logger.debug("Could not build the tokenizer class named for %s (%s).  Building it from its tokenizer.json instead", model_name, e)
             bert_tokenizer = load_tokenizer_json(model_name, tokenizer_kwargs, local_files_only)
         else:
-            use_tokenizer_json_pre_tokenizer(bert_tokenizer, model_name, local_files_only)
+            use_tokenizer_json_pipeline(bert_tokenizer, model_name, local_files_only)
         update_max_length(model_name, bert_tokenizer)
         if model_name == 'princeton-nlp/Sheared-LLaMA-1.3B':
             bert_tokenizer.pad_token = bert_tokenizer.eos_token
