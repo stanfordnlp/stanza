@@ -7,9 +7,9 @@ The UD Dutch treebanks have very few imperatives, so this is useful both
 as extra training data and as a test of how well a model tags them.
 
 The trees are in the Alpino repository on GitHub, in Treebank/qtleap1a.
-This script expects the trees as corrected in Alpino commit 9f7635e
-(2026-11-25) or later, and refuses older versions.  First convert them with
-alud, https://github.com/rug-compling/alud :
+This script expects the trees as corrected in Alpino commits 9f7635e and
+621c2a6 (2026-11-27) or later, and refuses older versions.  First convert
+them with alud, https://github.com/rug-compling/alud :
 
   cd alud/v2 && GOPROXY=direct go build ./cmd/alud
   ls Alpino/Treebank/qtleap1a/*.xml | alud -i '.*/(.*)\\.xml' > qtleap1a.alud.conllu
@@ -60,10 +60,8 @@ def object_of(verb):
 # sent_id -> list of (token id, form, edits)
 TREE_FIXES = {
     # Start de PS3 op, ga naar ‘Instellingen’ > ‘Netwerk Instellingen’, kies ‘Netwerk’ en voer ...
-    # the imperative kies, with its object Netwerk, is analyzed as part of the menu name
-    'Batch1_answers_nl-280-1': [(15, '’', {'HEAD': '9', 'DEPS': '9:punct'}),
-                                (17, 'kies', {'LEMMA': 'kiezen', 'HEAD': '1', 'DEPREL': 'conj', 'DEPS': '1:conj:en'}),
-                                (19, 'Netwerk', object_of(17))],
+    # the lemma attribute of kies is "kies" rather than the infinitive
+    'Batch1_answers_nl-280-1': [(17, 'kies', {'LEMMA': 'kiezen'})],
     # Om PDF bestanden te kunnen wijzigen, heb je PDF software nodig ...
     # je is attached as the subject of wijzigen rather than heb
     'Batch1_answers_nl-256-1': [(9, 'je', {'HEAD': '8', 'DEPS': '6:nsubj:xsubj|8:nsubj'})],
@@ -71,18 +69,16 @@ TREE_FIXES = {
     # the closing bracket on Ip-adressen is non-projective over "van".
     # This comes from alud's punctuation attachment, not the tree
     'Batch1_answers_nl-215-1': [(19, ')', {'HEAD': '21', 'DEPS': '21:punct'})],
-    # Probeer onnodige programma's te verwijderenen voer een schijfopruiming uit.
-    # "voer" is tagged as the past tense of varen
-    'Batch1_answers_nl-184-1': [(6, 'voer', {'XPOS': 'WW|pv|tgw|ev',
-                                             'FEATS': 'Mood=Ind|Number=Sing|Tense=Pres|VerbForm=Fin'})],
 }
 
-# Tokens corrected in Alpino commit 9f7635e, which the trees fixed there
-# depend on.  Input without these corrections is from an older version of
-# the treebank: (sent_id, token id, form, column, value)
+# Tokens corrected in the Alpino repository, which the conversion depends
+# on.  Input without these corrections is from an older version of the
+# treebank: (commit, sent_id, token id, form, column, value)
 REQUIRED_UPSTREAM = [
-    ('Batch1_answers_nl-83-1', 3, 'router', 'DEPREL', 'obj'),
-    ('Batch1_answers_nl-111-1', 1, 'Ga', 'XPOS', 'WW|pv|tgw|ev'),
+    ('9f7635e', 'Batch1_answers_nl-83-1', 3, 'router', 'DEPREL', 'obj'),
+    ('9f7635e', 'Batch1_answers_nl-111-1', 1, 'Ga', 'XPOS', 'WW|pv|tgw|ev'),
+    ('621c2a6', 'Batch1_answers_nl-184-1', 6, 'voer', 'XPOS', 'WW|pv|tgw|ev'),
+    ('621c2a6', 'Batch1_answers_nl-280-1', 19, 'Netwerk', 'DEPREL', 'obj'),
 ]
 
 
@@ -97,7 +93,7 @@ def sort_key(sentence):
 def check_upstream(sentences):
     """Raise ValueError if the input predates the corrections in REQUIRED_UPSTREAM"""
     by_id = {sentence_comment(s, 'sent_id'): s for s in sentences}
-    for sent_id, token_id, form, column, value in REQUIRED_UPSTREAM:
+    for commit, sent_id, token_id, form, column, value in REQUIRED_UPSTREAM:
         if sent_id not in by_id:
             continue
         for line in by_id[sent_id]:
@@ -105,8 +101,8 @@ def check_upstream(sentences):
             if not line.startswith('#') and columns[0] == str(token_id) and columns[1] == form:
                 if columns[COLUMNS[column]] != value:
                     raise ValueError('%s %d %s has %s %s rather than %s.  These trees are older than Alpino commit '
-                                     '9f7635e, which corrected them; update the Alpino checkout' %
-                                     (sent_id, token_id, form, column, columns[COLUMNS[column]], value))
+                                     '%s, which corrected them; update the Alpino checkout' %
+                                     (sent_id, token_id, form, column, columns[COLUMNS[column]], value, commit))
                 break
 
 

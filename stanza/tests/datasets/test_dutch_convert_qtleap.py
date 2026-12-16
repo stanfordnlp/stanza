@@ -189,13 +189,13 @@ class TestTreeFixes:
 
     def test_old_trees_refused(self, monkeypatch):
         """Input without a correction from REQUIRED_UPSTREAM is from an old version of the treebank"""
-        monkeypatch.setattr(convert_qtleap, 'REQUIRED_UPSTREAM', [('Batch1_answers_nl-5-1', 3, 'router', 'DEPREL', 'obj')])
-        with pytest.raises(ValueError, match='9f7635e'):
+        monkeypatch.setattr(convert_qtleap, 'REQUIRED_UPSTREAM', [('abc1234', 'Batch1_answers_nl-5-1', 3, 'router', 'DEPREL', 'obj')])
+        with pytest.raises(ValueError, match='abc1234'):
             convert(monkeypatch, RESET_ROUTER)
 
     def test_current_trees_accepted(self, monkeypatch):
         """Input with the corrections from REQUIRED_UPSTREAM is converted"""
-        monkeypatch.setattr(convert_qtleap, 'REQUIRED_UPSTREAM', [('Batch1_answers_nl-5-1', 3, 'router', 'DEPREL', 'obj')])
+        monkeypatch.setattr(convert_qtleap, 'REQUIRED_UPSTREAM', [('abc1234', 'Batch1_answers_nl-5-1', 3, 'router', 'DEPREL', 'obj')])
         fixed_upstream = [line.replace('\tnsubj\t1:nsubj', '\tobj\t1:obj') for line in RESET_ROUTER]
         lines, _ = convert(monkeypatch, fixed_upstream)
         assert 'Mood=Imp' in rows_of(lines)[('Batch1_answers_nl-5-1', 1)][5]
