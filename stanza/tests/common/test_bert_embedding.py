@@ -1,7 +1,7 @@
 import pytest
 import torch
 
-from stanza.models.common.bert_embedding import load_bert, extract_bert_embeddings
+from stanza.models.common.bert_embedding import load_bert, load_tokenizer, extract_bert_embeddings
 
 pytestmark = [pytest.mark.travis, pytest.mark.pipeline]
 
@@ -102,3 +102,21 @@ def test_layer_mix_no_grad(tiny_bert):
     with torch.no_grad():
         features = extract_bert_embeddings(BERT_MODEL, t, m, [["This", "is", "a", "test"]], device, False, detach=True, bert_layer_mix=bert_layer_mix)
     assert not features[0].requires_grad
+
+def test_robbert_2023_tokenizer():
+    """
+    The robbert-2023 tokenizer.json splits words at punctuation before
+    the ByteLevel step, with each piece getting its own space marker,
+    which the RobertaTokenizer named in its tokenizer_config.json leaves
+    out.  This checks that the loaded tokenizer splits words that way,
+    and that the special tokens and max length come from the model's configs
+    """
+    tokenizer = load_tokenizer("DTAI-KULeuven/robbert-2023-dutch-large")
+    tokenized = tokenizer([["auto's", "d.w.z."]], is_split_into_words=True, add_special_tokens=False)
+    pieces = tokenizer.convert_ids_to_tokens(tokenized["input_ids"][0])
+    assert pieces == ["\u0120auto", "\u0120", "'", "\u0120s",
+                      "\u0120d", "\u0120", ".", "\u0120w", "\u0120", ".", "\u0120z", "\u0120", "."]
+    assert tokenizer.cls_token_id == 0
+    assert tokenizer.pad_token_id == 1
+    assert tokenizer.sep_token_id == 3
+    assert tokenizer.model_max_length == 512
