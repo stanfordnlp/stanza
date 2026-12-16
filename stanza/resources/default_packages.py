@@ -1161,7 +1161,7 @@ TRANSFORMER_NICKNAMES = {
     "hfl/chinese-bert-wwm": "hfl-bert-chinese",
     "hfl/chinese-macbert-large": "hfl-macbert-chinese",
     "hfl/chinese-roberta-wwm-ext": "hfl-roberta-chinese",
-    "hfl/chinese-electra-180g-large-discriminator": "electra-large",
+    "hfl/chinese-electra-180g-large-discriminator": "hfl-chinese-electra-large",
     "ShannonAI/ChineseBERT-base": "shannonai-chinese-bert",
 
     # mixed slavic
