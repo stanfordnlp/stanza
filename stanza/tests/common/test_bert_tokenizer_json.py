@@ -1,0 +1,217 @@
+"""
+Tests for using the pre-tokenizer in tokenizer.json, and for building
+tokenizers from tokenizer.json when the named class cannot load it
+
+The tokenizers here are small ones trained on a few sentences and
+saved to a temp directory, each mimicking the files of a real model,
+so these tests need no downloads
+"""
+
+import json
+import os
+
+import pytest
+
+from tokenizers import Tokenizer, decoders, models, normalizers, pre_tokenizers, processors, trainers
+
+from stanza.models.common.bert_embedding import load_tokenizer, prefix_space_settings, read_tokenizer_json
+
+pytestmark = [pytest.mark.travis, pytest.mark.pipeline]
+
+TEXT = ["De auto's van zo'n man, d.w.z. 1.000,50 euro, gaan naar het café.",
+        "Dit is een e-mail over COVID19 en de ruïne van het kasteel.",
+        "The quick brown fox jumps over the lazy dog's back."] * 20
+
+ROBERTA_CONFIG = {
+    "tokenizer_class": "RobertaTokenizer",
+    "add_prefix_space": False,
+    "model_max_length": 512,
+    "bos_token": "<s>",
+    "eos_token": "</s>",
+    "cls_token": "<s>",
+    "sep_token": "</s>",
+    "unk_token": "<unk>",
+    "pad_token": "<pad>",
+    "mask_token": "<mask>",
+}
+
+BERT_SPECIAL_TOKENS = ["[PAD]", "[UNK]", "[CLS]", "[SEP]", "[MASK]"]
+
+def write_model(path, tokenizer, config):
+    os.makedirs(path, exist_ok=True)
+    tokenizer.save(os.path.join(path, "tokenizer.json"))
+    with open(os.path.join(path, "tokenizer_config.json"), "w") as fout:
+        json.dump(config, fout)
+    return str(path)
+
+def train_bpe(special_tokens, pre_tokenizer):
+    tokenizer = Tokenizer(models.BPE())
+    tokenizer.pre_tokenizer = pre_tokenizer
+    tokenizer.decoder = decoders.ByteLevel()
+    trainer = trainers.BpeTrainer(vocab_size=400, special_tokens=special_tokens,
+                                  initial_alphabet=pre_tokenizers.ByteLevel.alphabet())
+    tokenizer.train_from_iterator(TEXT, trainer)
+    tokenizer.post_processor = processors.RobertaProcessing(("</s>", tokenizer.token_to_id("</s>")),
+                                                            ("<s>", tokenizer.token_to_id("<s>")))
+    return tokenizer
+
+def train_wordpiece(normalizer, pre_tokenizer):
+    tokenizer = Tokenizer(models.WordPiece(unk_token="[UNK]"))
+    tokenizer.normalizer = normalizer
+    if pre_tokenizer is not None:
+        tokenizer.pre_tokenizer = pre_tokenizer
+    tokenizer.train_from_iterator(TEXT, trainers.WordPieceTrainer(vocab_size=300, special_tokens=BERT_SPECIAL_TOKENS))
+    tokenizer.post_processor = processors.BertProcessing(("[SEP]", tokenizer.token_to_id("[SEP]")), ("[CLS]", tokenizer.token_to_id("[CLS]")))
+    return tokenizer
+
+@pytest.fixture(scope="module")
+def model_dirs(tmp_path_factory):
+    base = tmp_path_factory.mktemp("tokenizers")
+    dirs = {}
+
+    # like DTAI-KULeuven/robbert-2023-dutch-large: words are split at
+    # punctuation before the ByteLevel step, and the special tokens
+    # are in a nonstandard order
+    robbert = train_bpe(["<s>", "<pad>", "<unk>", "</s>", "<mask>"],
+                        pre_tokenizers.Sequence([pre_tokenizers.Whitespace(),
+                                                 pre_tokenizers.ByteLevel(add_prefix_space=True),
+                                                 pre_tokenizers.Punctuation(behavior="isolated")]))
+    dirs["robbert"] = write_model(base / "robbert", robbert, ROBERTA_CONFIG)
+
+    # like roberta-base: a plain ByteLevel step, which matches RobertaTokenizer
+    roberta = train_bpe(["<s>", "<pad>", "</s>", "<unk>", "<mask>"], pre_tokenizers.ByteLevel(add_prefix_space=False))
+    dirs["roberta"] = write_model(base / "roberta", roberta, ROBERTA_CONFIG)
+
+    # like the sloberta models: a BPE vocabulary named as a CamembertTokenizer
+    dirs["sloberta"] = write_model(base / "sloberta", roberta, dict(ROBERTA_CONFIG, tokenizer_class="CamembertTokenizer"))
+
+    # like camembert/camembert-large: a Unigram vocabulary with a
+    # Metaspace step, which CamembertTokenizer writes as WhitespaceSplit
+    # then Metaspace
+    camembert = Tokenizer(models.Unigram())
+    camembert.normalizer = normalizers.NFKC()
+    camembert.pre_tokenizer = pre_tokenizers.Metaspace(replacement="▁", prepend_scheme="always", split=True)
+    camembert.decoder = decoders.Metaspace(replacement="▁", prepend_scheme="always", split=True)
+    camembert.train_from_iterator(TEXT, trainers.UnigramTrainer(vocab_size=150, special_tokens=["<s>", "<pad>", "</s>", "<unk>", "<mask>"], unk_token="<unk>"))
+    camembert.post_processor = processors.RobertaProcessing(("</s>", camembert.token_to_id("</s>")), ("<s>", camembert.token_to_id("<s>")))
+    dirs["camembert"] = write_model(base / "camembert", camembert, dict(ROBERTA_CONFIG, tokenizer_class="CamembertTokenizer"))
+
+    # do_lower_case in tokenizer_config.json turns on lowercasing,
+    # which the tokenizer.json normalizer leaves off, and the file's
+    # pre-tokenizer does not split words at punctuation, which the
+    # BertTokenizer pre-tokenizer does
+    bert = train_wordpiece(normalizers.BertNormalizer(lowercase=False, strip_accents=False), pre_tokenizers.WhitespaceSplit())
+    dirs["bert"] = write_model(base / "bert", bert, {"tokenizer_class": "BertTokenizer", "do_lower_case": True, "model_max_length": 512})
+
+    # a tokenizer.json with no pre-tokenizer, as with LLaMA 2 models,
+    # which mark spaces in the normalizer instead
+    no_pre = train_wordpiece(normalizers.BertNormalizer(lowercase=False, strip_accents=False), None)
+    dirs["no_pre_tokenizer"] = write_model(base / "no_pre_tokenizer", no_pre, {"tokenizer_class": "BertTokenizer", "do_lower_case": False, "model_max_length": 512})
+
+    return dirs
+
+def state(tokenizer):
+    return json.loads(tokenizer.backend_tokenizer.to_str())
+
+def word_pieces(tokenizer, words):
+    tokenized = tokenizer([words], is_split_into_words=True, add_special_tokens=False)
+    return tokenizer.convert_ids_to_tokens(tokenized["input_ids"][0])
+
+def file_pieces(path, words):
+    return read_tokenizer_json(path).encode(words, is_pretokenized=True, add_special_tokens=False).tokens
+
+WORDS = ["auto's", "d.w.z.", "café"]
+
+def test_uses_file_pre_tokenizer(model_dirs):
+    """
+    The pre-tokenizer from tokenizer.json is used, with the named class kept
+    """
+    path = model_dirs["robbert"]
+    tokenizer = load_tokenizer(path)
+    assert type(tokenizer).__name__.startswith("RobertaTokenizer")
+    assert state(tokenizer)["pre_tokenizer"]["type"] == "Sequence"
+    pieces = word_pieces(tokenizer, WORDS)
+    assert pieces == file_pieces(path, WORDS)
+    assert pieces[:4] == ["Ġauto", "Ġ", "'", "Ġs"]
+    assert tokenizer.cls_token_id == 0
+    assert tokenizer.pad_token_id == 1
+    assert tokenizer.sep_token_id == 3
+    assert tokenizer.model_max_length == 512
+
+def test_turns_on_prefix_space(model_dirs):
+    """
+    A ByteLevel step from tokenizer.json gets the prefix space, so every word starts with a space marker
+    """
+    path = model_dirs["roberta"]
+    tokenizer = load_tokenizer(path)
+    assert type(tokenizer).__name__.startswith("RobertaTokenizer")
+    assert state(tokenizer)["pre_tokenizer"]["add_prefix_space"] is True
+    words = ["the", "dog", "jumps"]
+    tokenized = tokenizer([words], is_split_into_words=True, add_special_tokens=False)
+    word_ids = tokenized.word_ids(batch_index=0)
+    pieces = tokenizer.convert_ids_to_tokens(tokenized["input_ids"][0])
+    first_pieces = [piece for idx, piece in enumerate(pieces) if idx == 0 or word_ids[idx] != word_ids[idx-1]]
+    assert len(first_pieces) == len(words)
+    assert all(piece.startswith("Ġ") for piece in first_pieces)
+
+def test_equivalent_pre_tokenizer(model_dirs):
+    """
+    A class which writes an equivalent pre-tokenizer differently gets
+    the one from tokenizer.json, and splits words the same way
+    """
+    path = model_dirs["camembert"]
+    tokenizer = load_tokenizer(path)
+    assert type(tokenizer).__name__.startswith("CamembertTokenizer")
+    assert state(tokenizer)["pre_tokenizer"]["type"] == "Metaspace"
+    assert word_pieces(tokenizer, WORDS) == file_pieces(path, WORDS)
+
+def test_keeps_class_normalizer(model_dirs):
+    """
+    The normalizer from the named class is kept, as it follows
+    tokenizer_config.json settings such as do_lower_case
+    """
+    path = model_dirs["bert"]
+    tokenizer = load_tokenizer(path)
+    assert type(tokenizer).__name__.startswith("BertTokenizer")
+    assert state(tokenizer)["normalizer"]["lowercase"] is True
+    assert state(tokenizer)["pre_tokenizer"]["type"] == "WhitespaceSplit"
+
+def test_no_file_pre_tokenizer(model_dirs):
+    """
+    If tokenizer.json has no pre-tokenizer, the class's pre-tokenizer is kept
+    """
+    path = model_dirs["no_pre_tokenizer"]
+    tokenizer = load_tokenizer(path)
+    assert state(tokenizer)["pre_tokenizer"]["type"] == "BertPreTokenizer"
+
+def test_rebuilds_mismatched_model_type(model_dirs):
+    """
+    A BPE tokenizer.json named as a CamembertTokenizer is built from
+    tokenizer.json, with a prefix space on every word
+    """
+    path = model_dirs["sloberta"]
+    tokenizer = load_tokenizer(path)
+    words = ["the", "dog", "jumps"]
+    tokenized = tokenizer([words], is_split_into_words=True, add_special_tokens=False)
+    word_ids = tokenized.word_ids(batch_index=0)
+    pieces = tokenizer.convert_ids_to_tokens(tokenized["input_ids"][0])
+    first_pieces = [piece for idx, piece in enumerate(pieces) if idx == 0 or word_ids[idx] != word_ids[idx-1]]
+    assert len(first_pieces) == len(words)
+    assert all(piece.startswith("Ġ") for piece in first_pieces)
+
+def test_no_tokenizer_json(tmp_path):
+    assert read_tokenizer_json(str(tmp_path)) is None
+
+def test_prefix_space_settings():
+    pre_tokenizer = {"type": "Sequence",
+                     "pretokenizers": [{"type": "Whitespace"},
+                                       {"type": "ByteLevel", "add_prefix_space": False, "trim_offsets": True, "use_regex": True},
+                                       {"type": "Metaspace", "replacement": "▁", "prepend_scheme": "first", "split": True},
+                                       {"type": "Metaspace", "replacement": "▁", "prepend_scheme": "never", "split": True}]}
+    result = prefix_space_settings(pre_tokenizer)
+    assert result["pretokenizers"][0] == {"type": "Whitespace"}
+    assert result["pretokenizers"][1]["add_prefix_space"] is True
+    assert result["pretokenizers"][2]["prepend_scheme"] == "always"
+    assert result["pretokenizers"][3]["prepend_scheme"] == "never"
+    # the original state is not changed
+    assert pre_tokenizer["pretokenizers"][1]["add_prefix_space"] is False
