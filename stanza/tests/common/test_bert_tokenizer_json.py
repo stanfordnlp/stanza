@@ -119,6 +119,17 @@ def model_dirs(tmp_path_factory):
                                   {"tokenizer_class": "PreTrainedTokenizerFast", "model_max_length": 512,
                                    "cls_token": "[CLS]", "sep_token": "[SEP]", "pad_token": "[PAD]", "unk_token": "[UNK]", "mask_token": "[MASK]"})
 
+    # like EMBEDDIA/litlat-bert: a BPE vocabulary with a Metaspace
+    # step, named as an XLMRobertaTokenizer, which needs a Unigram
+    # vocabulary and fails with a TypeError
+    litlat = Tokenizer(models.BPE(unk_token="<unk>", fuse_unk=True))
+    litlat.pre_tokenizer = pre_tokenizers.Metaspace(replacement="\u2581", prepend_scheme="always")
+    litlat.decoder = decoders.Metaspace(replacement="\u2581", prepend_scheme="always")
+    litlat.train_from_iterator(TEXT, trainers.BpeTrainer(vocab_size=200, special_tokens=["<s>", "<pad>", "</s>", "<unk>", "<mask>"]))
+    litlat.post_processor = processors.TemplateProcessing(single="<s> $A </s>", pair="<s> $A </s> </s> $B </s>",
+                                                          special_tokens=[("<s>", 0), ("</s>", 2)])
+    dirs["litlat"] = write_model(base / "litlat", litlat, dict(ROBERTA_CONFIG, tokenizer_class="XLMRobertaTokenizer"))
+
     # a tokenizer.json with no pre-tokenizer, as with LLaMA 2 models,
     # which mark spaces in the normalizer instead
     no_pre = train_wordpiece(normalizers.BertNormalizer(lowercase=False, strip_accents=False), None)
@@ -234,6 +245,24 @@ def test_rebuilds_mismatched_model_type(model_dirs):
     first_pieces = [piece for idx, piece in enumerate(pieces) if idx == 0 or word_ids[idx] != word_ids[idx-1]]
     assert len(first_pieces) == len(words)
     assert all(piece.startswith("Ġ") for piece in first_pieces)
+
+def test_rebuilds_mismatched_vocab_format(model_dirs):
+    """
+    A BPE tokenizer.json named as an XLMRobertaTokenizer is built from
+    tokenizer.json, with a space marker on every word
+    """
+    path = model_dirs["litlat"]
+    tokenizer = load_tokenizer(path)
+    words = ["Labas", "rytas", "Labrīt", "morning"]
+    assert word_pieces(tokenizer, words) == file_pieces(path, words)
+    tokenized = tokenizer([words], is_split_into_words=True, add_special_tokens=False)
+    word_ids = tokenized.word_ids(batch_index=0)
+    pieces = tokenizer.convert_ids_to_tokens(tokenized["input_ids"][0])
+    first_pieces = [piece for idx, piece in enumerate(pieces) if idx == 0 or word_ids[idx] != word_ids[idx-1]]
+    assert len(first_pieces) == len(words)
+    assert all(piece.startswith("\u2581") for piece in first_pieces)
+    assert tokenizer.cls_token_id == 0
+    assert tokenizer.sep_token_id == 2
 
 def test_no_tokenizer_json(tmp_path):
     assert read_tokenizer_json(str(tmp_path)) is None
