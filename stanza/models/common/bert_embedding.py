@@ -52,7 +52,9 @@ def update_max_length(model_name, tokenizer):
                       'rmihaylov/bert-base-theseus-bg',
                       'NYTK/electra-small-discriminator-hungarian',
                       'ibm-research/ia-multilingual-original-script-roberta',
-                      'ibm-research/ia-multilingual-transliterated-roberta'):
+                      'ibm-research/ia-multilingual-transliterated-roberta',
+                      'AiLab-IMCS-UL/lv-deberta-base',
+                      'AiLab-IMCS-UL/lv-roberta-base'):
         tokenizer.model_max_length = 512
 
 
