@@ -1053,7 +1053,7 @@ TRANSFORMER_NICKNAMES = {
     "benjamin/roberta-base-wechsel-french": "wechsel-roberta",
     "camembert-base": "camembert-base",
     "camembert/camembert-large": "camembert-large",
-    "dbmdz/electra-base-french-europeana-cased-discriminator": "dbmdz-electra",
+    "dbmdz/electra-base-french-europeana-cased-discriminator": "dbmdz-french-electra",
 
     # grc
     "pranaydeeps/Ancient-Greek-BERT": "grc-pranaydeeps",
@@ -1088,7 +1088,7 @@ TRANSFORMER_NICKNAMES = {
     "indobenchmark/indobert-lite-base-p2":   "indobenchmark-lite-base-p2",
 
     # it
-    "dbmdz/electra-base-italian-xxl-cased-discriminator": "electra",
+    "dbmdz/electra-base-italian-xxl-cased-discriminator": "dbmdz-italian-electra",
 
     # ja
     "rinna/japanese-roberta-base": "rinna-roberta",
