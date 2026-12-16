@@ -1,3 +1,4 @@
+import copy
 import json
 import math
 import logging
@@ -71,22 +72,42 @@ def read_tokenizer_json(model_name, local_files_only=False):
 
 def prefix_space_settings(node):
     """
-    Turn on the prefix space in each ByteLevel or Metaspace step of a pre-tokenizer state
+    Turn on the prefix space in the first ByteLevel or Metaspace step of a pre-tokenizer state
 
     This does what add_prefix_space=True does for the tokenizer
     classes, so that each word given with is_split_into_words starts
-    with a space marker.  A Metaspace with prepend_scheme never is
-    left as it is
+    with a space marker.
+
+    Only the first such step marks where words start.  A later step
+    can have another job, such as the ByteLevel step after the
+    Metaspace step in AiLab-IMCS-UL/lv-deberta-base, which only
+    encodes the bytes, so it is left as it is.  Turning on its prefix
+    space would put a bare space piece in front of every piece.  A
+    Metaspace with prepend_scheme never is also left as it is.
+
+    Returns a new state, leaving the given one unchanged
     """
-    if isinstance(node, list):
-        return [prefix_space_settings(x) for x in node]
-    if not isinstance(node, dict):
-        return node
-    node = {key: prefix_space_settings(value) for key, value in node.items()}
-    if node.get("type") == "ByteLevel":
-        node["add_prefix_space"] = True
-    elif node.get("type") == "Metaspace" and node.get("prepend_scheme") == "first":
-        node["prepend_scheme"] = "always"
+    node = copy.deepcopy(node)
+
+    def turn_on(step):
+        """
+        Turn on the prefix space in the first ByteLevel or Metaspace
+        step within step.  Returns True once it has found one
+        """
+        if isinstance(step, list):
+            return any(turn_on(x) for x in step)
+        if not isinstance(step, dict):
+            return False
+        if step.get("type") == "ByteLevel":
+            step["add_prefix_space"] = True
+            return True
+        if step.get("type") == "Metaspace":
+            if step.get("prepend_scheme") == "first":
+                step["prepend_scheme"] = "always"
+            return True
+        return any(turn_on(value) for value in step.values())
+
+    turn_on(node)
     return node
 
 def set_prefix_space(backend):
