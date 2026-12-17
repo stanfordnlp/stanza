@@ -133,3 +133,14 @@ def test_indobert_lite_tokenizer():
     pieces = tokenizer.convert_ids_to_tokens(tokenized["input_ids"][0])
     assert tokenizer.unk_token not in pieces
     assert "saya" in pieces
+
+def test_albert_swedish_tokenizer():
+    """
+    KBLab/albert-base-swedish-cased-alpha has a SentencePiece BPE model.
+    Built as a Unigram model, it splits words into much smaller pieces,
+    so this checks that common words stay whole
+    """
+    tokenizer = load_tokenizer("KBLab/albert-base-swedish-cased-alpha")
+    tokenized = tokenizer([["Ett", "av", "de", "viktigaste"]], is_split_into_words=True, add_special_tokens=False)
+    pieces = tokenizer.convert_ids_to_tokens(tokenized["input_ids"][0])
+    assert pieces == ["\u2581Ett", "\u2581av", "\u2581de", "\u2581viktigaste"]
