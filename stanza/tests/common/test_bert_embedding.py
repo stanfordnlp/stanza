@@ -120,3 +120,16 @@ def test_robbert_2023_tokenizer():
     assert tokenizer.pad_token_id == 1
     assert tokenizer.sep_token_id == 3
     assert tokenizer.model_max_length == 512
+
+def test_indobert_lite_tokenizer():
+    """
+    The IndoBERT-lite models are ALBERT models with a BERT vocab.txt.
+    Loaded as ALBERT tokenizers, every word becomes an unknown token
+    (or loading fails, depending on the transformers version), so this
+    checks that the words are split into pieces from the vocab.txt
+    """
+    tokenizer = load_tokenizer("indobenchmark/indobert-lite-base-p1")
+    tokenized = tokenizer([["Saya", "makan", "nasi", "."]], is_split_into_words=True, add_special_tokens=False)
+    pieces = tokenizer.convert_ids_to_tokens(tokenized["input_ids"][0])
+    assert tokenizer.unk_token not in pieces
+    assert "saya" in pieces
