@@ -1,6 +1,7 @@
 from collections import Counter, namedtuple
 import copy
 import logging
+import math
 import os
 import random
 import re
@@ -356,7 +357,10 @@ def update_bert_learning_rate(args, optimizer, epochs_trained):
                 param_group['lr'] = base_param_group['lr'] * args['stage1_bert_learning_rate']
             else:
                 param_group['lr'] = base_param_group['lr'] * args['bert_learning_rate']
-            if param_group['lr'] != old_lr:
+            # the scheduler decays this group along with the base group,
+            # so it only changes here by rounding, unless it is turned
+            # on or off or the stage changes
+            if not math.isclose(param_group['lr'], old_lr, rel_tol=1e-9):
                 tlogger.info("Setting %s finetuning rate from %f to %f", param_group['param_group_name'], old_lr, param_group['lr'])
             if param_group['lr'] > 0.0:
                 bert_finetuning = True
@@ -498,7 +502,8 @@ def iterate_training(args, trainer, train_trees, train_sequences, transitions, d
         tlogger.info("\n  ".join(stats_log_lines))
 
         old_lr = trainer.optimizer.param_groups[0]['lr']
-        trainer.scheduler.step(f1)
+        # one step per epoch
+        trainer.scheduler.step(1, f1)
         new_lr = trainer.optimizer.param_groups[0]['lr']
         if old_lr != new_lr:
             tlogger.info("Updating learning rate from %f to %f", old_lr, new_lr)
