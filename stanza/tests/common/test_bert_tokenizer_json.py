@@ -11,6 +11,7 @@ import json
 import os
 
 import pytest
+import transformers
 
 from tokenizers import Regex, Tokenizer, decoders, models, normalizers, pre_tokenizers, processors, trainers
 from transformers import AutoTokenizer
@@ -296,6 +297,21 @@ def test_rebuilds_mismatched_vocab_format(model_dirs):
 
 def test_no_tokenizer_json(tmp_path):
     assert read_tokenizer_json(str(tmp_path)) is None
+
+def test_no_tokenizer_files(tmp_path):
+    """
+    A model with no tokenizer files, such as altsoph/bert-base-ancientgreek-uncased,
+    is an error rather than a tokenizer which turns every word into [UNK]
+
+    transformers 4 fails while loading it, and transformers 5 builds a
+    tokenizer with only the special tokens, which load_tokenizer refuses
+    """
+    with open(tmp_path / "config.json", "w", encoding="utf-8") as fout:
+        json.dump({"model_type": "bert", "architectures": ["BertModel"]}, fout)
+    with pytest.raises(Exception) as excinfo:
+        load_tokenizer(str(tmp_path))
+    if int(transformers.__version__.split(".")[0]) >= 5:
+        assert "no vocabulary besides its special tokens" in str(excinfo.value)
 
 def test_prefix_space_settings():
     """
