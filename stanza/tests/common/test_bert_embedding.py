@@ -144,3 +144,14 @@ def test_albert_swedish_tokenizer():
     tokenized = tokenizer([["Ett", "av", "de", "viktigaste"]], is_split_into_words=True, add_special_tokens=False)
     pieces = tokenizer.convert_ids_to_tokens(tokenized["input_ids"][0])
     assert pieces == ["\u2581Ett", "\u2581av", "\u2581de", "\u2581viktigaste"]
+
+def test_rinna_unk_id():
+    """
+    rinna/japanese-roberta-base has <unk> at id 0 and </s> at id 2.
+    Words with characters missing from its vocabulary, such as "ED",
+    should get <unk> rather than </s>
+    """
+    tokenizer = load_tokenizer("rinna/japanese-roberta-base")
+    ids = tokenizer([["ED"]], is_split_into_words=True, add_special_tokens=False)["input_ids"][0]
+    assert tokenizer.unk_token_id in ids
+    assert tokenizer.eos_token_id not in ids
