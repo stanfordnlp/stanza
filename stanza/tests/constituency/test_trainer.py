@@ -18,6 +18,7 @@ from stanza.models.common.utils import set_random_seed
 from stanza.models.constituency import lstm_model
 from stanza.models.constituency.parse_transitions import Transition
 from stanza.models.constituency import parser_training
+from stanza.models.constituency.parser_training import update_bert_learning_rate
 from stanza.models.constituency import trainer
 from stanza.models.constituency import tree_reader
 from stanza.tests import *
@@ -187,6 +188,60 @@ class TestTrainer:
             assert not os.path.exists(os.fspath(filename) + ".tmp")
             tr2 = tr.load(filename)
             assert tr2.model.transitions == tr.model.transitions
+
+    def test_save_decayed_lr(self, wordvec_pretrain_file):
+        """
+        A checkpoint with a decayed LR reloads with the same LR, and its scheduler keeps the original base LRs
+
+        The optimizer is reloaded before the scheduler is built, so
+        the scheduler has to get the base LRs from the checkpoint
+        """
+        with tempfile.TemporaryDirectory(dir=TEST_WORKING_DIR) as tmpdirname:
+            tr = build_trainer(wordvec_pretrain_file)
+            base_lrs = [group['lr'] for group in tr.optimizer.param_groups]
+            tr.scheduler.step(1, 0.5)
+            for _ in range(tr.scheduler.patience + 1):
+                tr.scheduler.step(1, 0.1)
+            decayed_lrs = [group['lr'] for group in tr.optimizer.param_groups]
+            assert decayed_lrs[0] < base_lrs[0]
+
+            filename = os.path.join(tmpdirname, "parser.pt")
+            tr.save(filename, save_optimizer=True)
+            tr2 = trainer.Trainer.load(filename, load_optimizer=True)
+            assert [group['lr'] for group in tr2.optimizer.param_groups] == pytest.approx(decayed_lrs)
+            assert tr2.scheduler.state_dict()['_base_lrs'] == pytest.approx(base_lrs)
+
+    @pytest.mark.parametrize("multistage", [False, True])
+    def test_scheduler_matches_bert_learning_rate(self, wordvec_pretrain_file, multistage, caplog):
+        """
+        The scheduler keeps the transformer LR at the base LR times the bert scale, as update_bert_learning_rate sets it
+
+        This holds through each decay and at the min LR, so
+        update_bert_learning_rate never has to change it
+        """
+        args = ['--bert_model', 'hf-internal-testing/tiny-bert', '--bert_finetune', '--stage1_bert_finetune', '--optim', 'adamw']
+        if not multistage:
+            args.append('--no_multistage')
+        tr = build_trainer(wordvec_pretrain_file, *args)
+        model_args = tr.model.args
+        groups = {group['param_group_name']: group for group in tr.optimizer.param_groups}
+        assert 'bert' in groups
+        scale = model_args['stage1_bert_learning_rate'] if multistage else model_args['bert_learning_rate']
+
+        tr.scheduler.step(1, 0.5)
+        caplog.set_level(logging.INFO, logger='stanza.constituency.trainer')
+        caplog.clear()
+        # enough bad epochs to decay all the way to the min LR
+        for _ in range((tr.scheduler.patience + 1) * 30):
+            bert_lr = groups['bert']['lr']
+            assert bert_lr == pytest.approx(groups['base']['lr'] * scale)
+            update_bert_learning_rate(model_args, tr.optimizer, tr.epochs_trained)
+            assert groups['bert']['lr'] == pytest.approx(bert_lr)
+            tr.scheduler.step(1, 0.1)
+        assert "finetuning rate" not in caplog.text
+        min_lr = model_args['stage1_learning_rate_min_lr'] if multistage else model_args['learning_rate_min_lr']
+        assert groups['base']['lr'] == pytest.approx(min_lr)
+        assert groups['bert']['lr'] == pytest.approx(min_lr * scale)
 
     def test_relearn_structure(self, wordvec_pretrain_file):
         """
