@@ -300,6 +300,36 @@ def use_sentencepiece_model_type(tokenizer, model_name, local_files_only=False):
         tokenizer.add_tokens([AddedToken(piece, normalized=False, special=False) for piece in user_defined])
     logger.debug("Rebuilt the tokenizer for %s as a BPE model, as its SentencePiece model is a BPE model", model_name)
 
+def use_unk_token_id(tokenizer, model_name):
+    """
+    Make a tokenizer's Unigram model use the id of its unk_token for unknown pieces
+
+    In transformers 5, some tokenizer classes build their Unigram model
+    with a fixed unknown id rather than the id of the unk_token in the
+    model's vocabulary.  T5Tokenizer and RemBertTokenizer use id 2.
+    rinna/japanese-roberta-base has <unk> at id 0 and </s> at id 2, so
+    words with unknown characters, such as "ED" and "CPU", get </s> in
+    place of <unk>.  The tokenizer's unk_token_id is still correct, so
+    the Unigram model is rebuilt with it.
+
+    See https://github.com/huggingface/transformers/issues/50851
+    """
+    backend = getattr(tokenizer, "backend_tokenizer", None)
+    if backend is None or tokenizer.unk_token_id is None:
+        return
+    model_state = json.loads(backend.to_str()).get("model", {})
+    if model_state.get("type") != "Unigram" or model_state.get("unk_id") == tokenizer.unk_token_id:
+        return
+
+    from tokenizers.models import Unigram
+
+    vocab = [(piece, score) for piece, score in model_state["vocab"]]
+    if tokenizer.unk_token_id >= len(vocab) or vocab[tokenizer.unk_token_id][0] != tokenizer.unk_token:
+        return
+    logger.debug("The tokenizer for %s uses id %s for unknown pieces rather than the id of %s, %d.  Rebuilding its Unigram model with id %d",
+                 model_name, model_state.get("unk_id"), tokenizer.unk_token, tokenizer.unk_token_id, tokenizer.unk_token_id)
+    backend.model = Unigram(vocab, unk_id=tokenizer.unk_token_id, byte_fallback=model_state.get("byte_fallback", False))
+
 class GatedTransformerError(OSError):
     """
     A transformer is gated on HuggingFace, and the current user cannot download it
@@ -376,6 +406,7 @@ def load_tokenizer(model_name, tokenizer_kwargs=None, local_files_only=False):
         else:
             use_tokenizer_json_pipeline(bert_tokenizer, model_name, local_files_only)
             use_sentencepiece_model_type(bert_tokenizer, model_name, local_files_only)
+            use_unk_token_id(bert_tokenizer, model_name)
         # transformers 5 builds a tokenizer even when the model has no
         # vocabulary file for its tokenizer class, such as
         # altsoph/bert-base-ancientgreek-uncased, which has no tokenizer
