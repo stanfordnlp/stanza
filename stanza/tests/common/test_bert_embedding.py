@@ -155,3 +155,12 @@ def test_rinna_unk_id():
     ids = tokenizer([["ED"]], is_split_into_words=True, add_special_tokens=False)["input_ids"][0]
     assert tokenizer.unk_token_id in ids
     assert tokenizer.eos_token_id not in ids
+
+def test_muril_vocab_txt():
+    """
+    google/muril-base-cased has the piece "छ\u202f" on line 38080 of its
+    vocab.txt, as well as the piece "छ".  Each keeps its own id
+    """
+    tokenizer = load_tokenizer("google/muril-base-cased")
+    assert tokenizer.convert_tokens_to_ids("छ\u202f") == 38080
+    assert tokenizer.convert_tokens_to_ids("छ") not in (38080, tokenizer.unk_token_id)
