@@ -17,6 +17,15 @@ BERT_ARGS = {
     "vinai/phobert-large": { "use_fast": True },
 }
 
+# The IndoBERT-lite models are ALBERT models with a BERT WordPiece
+# vocab.txt and no tokenizer class in their tokenizer_config.json, so
+# AutoTokenizer picks the ALBERT tokenizer from the model type, which
+# needs a SentencePiece model they do not have.  Their model card loads
+# them with BertTokenizer
+BERT_ARGS.update({model_name: { "tokenizer_type": "bert" }
+                  for model_name in ("indobenchmark/indobert-lite-base-p1", "indobenchmark/indobert-lite-base-p2",
+                                     "indobenchmark/indobert-lite-large-p1", "indobenchmark/indobert-lite-large-p2")})
+
 # The rinna Japanese transformers.  They were pretrained on Japanese
 # text, which has no spaces, so the space marker which the tokenizer's
 # is_split_into_words puts before each word is left out.  Their model
