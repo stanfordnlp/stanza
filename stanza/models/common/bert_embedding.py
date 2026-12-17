@@ -285,6 +285,15 @@ def load_tokenizer(model_name, tokenizer_kwargs=None, local_files_only=False):
             bert_tokenizer = load_tokenizer_json(model_name, tokenizer_kwargs, local_files_only)
         else:
             use_tokenizer_json_pipeline(bert_tokenizer, model_name, local_files_only)
+        # transformers 5 builds a tokenizer even when the model has no
+        # vocabulary file for its tokenizer class, such as
+        # altsoph/bert-base-ancientgreek-uncased, which has no tokenizer
+        # files at all.  It has only the special tokens, so every word
+        # would become an unknown token
+        if len(bert_tokenizer) <= len(bert_tokenizer.all_special_tokens):
+            raise OSError("The tokenizer for %s has no vocabulary besides its special tokens.  "
+                          "Its files on HuggingFace probably do not include a vocabulary for its tokenizer class %s, "
+                          "such as vocab.txt or tokenizer.json" % (model_name, type(bert_tokenizer).__name__))
         update_max_length(model_name, bert_tokenizer)
         if model_name == 'princeton-nlp/Sheared-LLaMA-1.3B':
             bert_tokenizer.pad_token = bert_tokenizer.eos_token
