@@ -321,6 +321,24 @@ def next_epoch_data(leftover_training_data, train_data, epoch_size):
 
     return leftover_training_data, epoch_data
 
+def describe_lr_changes(old_lrs, param_groups):
+    """
+    Describe each change in the param groups' LRs, such as "base/lstm_bias 1.000000 -> 0.600000"
+
+    Groups with the same change are described together.  A group whose
+    old LR was 0 is left out: that is the transformer with finetuning
+    turned off for this epoch, which update_bert_learning_rate sets
+    back to 0 before the next epoch
+    """
+    # change as printed -> names of the groups with that change
+    changes = {}
+    for old_lr, param_group in zip(old_lrs, param_groups):
+        if old_lr == 0.0 or math.isclose(old_lr, param_group['lr'], rel_tol=1e-9):
+            continue
+        change = "%f -> %f" % (old_lr, param_group['lr'])
+        changes.setdefault(change, []).append(param_group.get('param_group_name', 'group'))
+    return ["%s %s" % ("/".join(names), change) for change, names in changes.items()]
+
 def update_bert_learning_rate(args, optimizer, epochs_trained):
     """
     Update the learning rate for the bert finetuning, if applicable
@@ -501,12 +519,12 @@ def iterate_training(args, trainer, train_trees, train_sequences, transitions, d
         ]
         tlogger.info("\n  ".join(stats_log_lines))
 
-        old_lr = trainer.optimizer.param_groups[0]['lr']
+        old_lrs = [param_group['lr'] for param_group in trainer.optimizer.param_groups]
         # one step per epoch
         trainer.scheduler.step(1, f1)
-        new_lr = trainer.optimizer.param_groups[0]['lr']
-        if old_lr != new_lr:
-            tlogger.info("Updating learning rate from %f to %f", old_lr, new_lr)
+        lr_changes = describe_lr_changes(old_lrs, trainer.optimizer.param_groups)
+        if lr_changes:
+            tlogger.info("Updating learning rate at epoch %d: %s", trainer.epochs_trained, ", ".join(lr_changes))
 
         if args['wandb']:
             wandb.log({'epoch_loss': epoch_stats.epoch_loss, 'dev_score': f1}, step=trainer.epochs_trained)

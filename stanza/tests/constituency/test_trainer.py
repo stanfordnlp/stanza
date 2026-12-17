@@ -1,5 +1,6 @@
 from collections import defaultdict
 import logging
+import re
 import pathlib
 import tempfile
 
@@ -18,7 +19,7 @@ from stanza.models.common.utils import set_random_seed
 from stanza.models.constituency import lstm_model
 from stanza.models.constituency.parse_transitions import Transition
 from stanza.models.constituency import parser_training
-from stanza.models.constituency.parser_training import update_bert_learning_rate
+from stanza.models.constituency.parser_training import describe_lr_changes, update_bert_learning_rate
 from stanza.models.constituency import trainer
 from stanza.models.constituency import tree_reader
 from stanza.tests import *
@@ -242,6 +243,17 @@ class TestTrainer:
         min_lr = model_args['stage1_learning_rate_min_lr'] if multistage else model_args['learning_rate_min_lr']
         assert groups['base']['lr'] == pytest.approx(min_lr)
         assert groups['bert']['lr'] == pytest.approx(min_lr * scale)
+
+    def test_lr_update_logged(self, wordvec_pretrain_file, caplog):
+        """
+        A decay is logged with its epoch and the change for each group
+        """
+        caplog.set_level(logging.INFO, logger='stanza.constituency.trainer')
+        with tempfile.TemporaryDirectory(dir=TEST_WORKING_DIR) as tmpdirname:
+            # with no patience, a dev score which doesn't improve decays the LR
+            self.run_train_test(wordvec_pretrain_file, tmpdirname, num_epochs=6,
+                                extra_args=['--no_multistage', '--learning_rate_patience', '0', '--learning_rate_cooldown', '0'])
+        assert re.search(r"Updating learning rate at epoch [0-9]+: base/lstm_bias [0-9.]+ -> [0-9.]+", caplog.text)
 
     def test_relearn_structure(self, wordvec_pretrain_file):
         """
@@ -859,3 +871,17 @@ def test_update_bert_learning_rate():
     args['bert_finetune_end_epoch'] = 4
     assert not parser_training.update_bert_learning_rate(args, optimizer, 4)
     assert optimizer.param_groups[1]['lr'] == 0.0
+
+def test_describe_lr_changes():
+    groups = [{'param_group_name': 'base', 'lr': 0.6},
+              {'param_group_name': 'lstm_bias', 'lr': 1.0},
+              {'param_group_name': 'bert', 'lr': 0.0054}]
+    assert describe_lr_changes([1.0, 1.0, 0.009], groups) == ["base 1.000000 -> 0.600000", "bert 0.009000 -> 0.005400"]
+    # groups with the same change are described together
+    groups[1]['lr'] = 0.6
+    assert describe_lr_changes([1.0, 1.0, 0.009], groups) == ["base/lstm_bias 1.000000 -> 0.600000", "bert 0.009000 -> 0.005400"]
+    groups[1]['lr'] = 1.0
+    # a change of only rounding is not described
+    assert describe_lr_changes([0.6 + 1e-17, 1.0, 0.0054], groups) == []
+    # a group which was turned off is not described
+    assert describe_lr_changes([0.6, 1.0, 0.0], groups) == []
