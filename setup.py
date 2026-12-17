@@ -87,7 +87,7 @@ setup(
         'protobuf>=3.15.0',
         'requests', 
         'tomli;python_version<"3.11"',
-        'torch>=1.13.0',
+        'torch>=1.13.0,<2.16.0',
         'tqdm',
         'udtools>=0.2.4',
         'huggingface-hub',
