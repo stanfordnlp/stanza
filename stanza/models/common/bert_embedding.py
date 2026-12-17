@@ -333,6 +333,63 @@ def use_unk_token_id(tokenizer, model_name):
                  model_name, model_state.get("unk_id"), tokenizer.unk_token, tokenizer.unk_token_id, tokenizer.unk_token_id)
     backend.model = Unigram(vocab, unk_id=tokenizer.unk_token_id, byte_fallback=model_state.get("byte_fallback", False))
 
+def read_vocab_txt(tokenizer, model_name, local_files_only=False):
+    """
+    The WordPiece vocabulary file a tokenizer class reads, as a dict from each line to its line number, or None if the model has none
+
+    Only the newline is removed from each line.  A few vocabularies
+    have pieces which end in other whitespace, such as the no-break
+    spaces in google/muril-base-cased
+    """
+    vocab_file = getattr(tokenizer, "vocab_files_names", {}).get("vocab_file")
+    if not vocab_file or not vocab_file.endswith(".txt"):
+        return None
+    from transformers.utils import cached_file
+
+    path = cached_file(model_name, vocab_file, local_files_only=local_files_only,
+                       _raise_exceptions_for_missing_entries=False,
+                       _raise_exceptions_for_connection_errors=False)
+    if path is None:
+        return None
+    vocab = {}
+    with open(path, encoding="utf-8") as fin:
+        for idx, line in enumerate(fin):
+            vocab[line.rstrip("\n")] = idx
+    return vocab
+
+def use_vocab_txt_lines(tokenizer, model_name, local_files_only=False):
+    """
+    Rebuild a tokenizer's WordPiece model from the lines of its vocab.txt if its vocabulary differs from them
+
+    In transformers 5, BertTokenizer gives the path of vocab.txt to the
+    WordPiece model of the tokenizers library, which strips whitespace
+    from both ends of each line.  google/muril-base-cased has pieces
+    such as "छ\u202f" and "ସମୂହ\xa0", which become "छ" and "ସମୂହ" and
+    take the place of those pieces, so the words get the ids of pieces
+    the transformer saw much less often.  The vocabulary here is read
+    with only the newline removed from each line, so each piece keeps
+    its own id.  Tokenizers built from a tokenizer.json are left as
+    they are.
+    """
+    backend = getattr(tokenizer, "backend_tokenizer", None)
+    if backend is None:
+        return
+    model_state = json.loads(backend.to_str()).get("model", {})
+    if model_state.get("type") != "WordPiece":
+        return
+    vocab = read_vocab_txt(tokenizer, model_name, local_files_only)
+    if vocab is None or vocab == model_state.get("vocab"):
+        return
+    if read_tokenizer_json(model_name, local_files_only) is not None:
+        return
+
+    from tokenizers.models import WordPiece
+
+    logger.debug("The WordPiece vocabulary of %s differs from the lines of its vocab.txt.  Rebuilding it from vocab.txt", model_name)
+    backend.model = WordPiece(vocab, unk_token=model_state["unk_token"],
+                              continuing_subword_prefix=model_state.get("continuing_subword_prefix", "##"),
+                              max_input_chars_per_word=model_state.get("max_input_chars_per_word", 100))
+
 class GatedTransformerError(OSError):
     """
     A transformer is gated on HuggingFace, and the current user cannot download it
@@ -410,6 +467,7 @@ def load_tokenizer(model_name, tokenizer_kwargs=None, local_files_only=False):
             use_tokenizer_json_pipeline(bert_tokenizer, model_name, local_files_only)
             use_sentencepiece_model_type(bert_tokenizer, model_name, local_files_only)
             use_unk_token_id(bert_tokenizer, model_name)
+            use_vocab_txt_lines(bert_tokenizer, model_name, local_files_only)
         # transformers 5 builds a tokenizer even when the model has no
         # vocabulary file for its tokenizer class, such as
         # altsoph/bert-base-ancientgreek-uncased, which has no tokenizer
