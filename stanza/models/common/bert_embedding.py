@@ -213,6 +213,96 @@ def load_tokenizer_json(model_name, tokenizer_kwargs=None, local_files_only=Fals
     set_prefix_space(tokenizer.backend_tokenizer)
     return tokenizer
 
+def read_sentencepiece_model(tokenizer, model_name, local_files_only=False):
+    """
+    The SentencePiece model file a tokenizer class reads, as a ModelProto, or None if the model has none
+    """
+    vocab_file = getattr(tokenizer, "vocab_files_names", {}).get("vocab_file")
+    if not vocab_file or not vocab_file.endswith(".model"):
+        return None
+    from transformers.convert_slow_tokenizer import import_protobuf
+    from transformers.utils import cached_file
+
+    path = cached_file(model_name, vocab_file, local_files_only=local_files_only,
+                       _raise_exceptions_for_missing_entries=False,
+                       _raise_exceptions_for_connection_errors=False)
+    if path is None:
+        return None
+    proto = import_protobuf().ModelProto()
+    with open(path, "rb") as fin:
+        proto.ParseFromString(fin.read())
+    return proto
+
+def sentencepiece_bpe_merges(vocab, scores):
+    """
+    The merges of a SentencePiece BPE model, in the order they are applied
+
+    A SentencePiece BPE model keeps its pieces with a score for each,
+    which is higher for pieces merged earlier, rather than a list of
+    merges.  Each way of splitting a piece into two pieces which are
+    both in the vocabulary is a merge, ranked by the score of the piece
+    it builds.
+
+    vocab maps each piece to its id, and scores is a list of (piece, score)
+    """
+    merges = []
+    for piece, score in scores:
+        splits = [(piece[:idx], piece[idx:]) for idx in range(1, len(piece))
+                  if piece[:idx] in vocab and piece[idx:] in vocab]
+        splits.sort(key=lambda split: (vocab[split[0]], vocab[split[1]]))
+        merges.extend((score, left, right) for left, right in splits)
+    # sorting is stable, so merges with the same score keep the order of the ids
+    merges.sort(key=lambda merge: (merge[0], len(merge[1]), len(merge[2])), reverse=True)
+    return [(left, right) for _, left, right in merges]
+
+def use_sentencepiece_model_type(tokenizer, model_name, local_files_only=False):
+    """
+    Rebuild a tokenizer's Unigram model as BPE if its SentencePiece model is a BPE model
+
+    SentencePiece models are either Unigram or BPE models.  In
+    transformers 5, tokenizer classes such as AlbertTokenizer build a
+    Unigram model from the SentencePiece model whichever kind it is.
+    With the scores of a BPE model, a Unigram model splits words into
+    much smaller pieces than the SentencePiece model does, such as
+    KBLab/albert-base-swedish-cased-alpha, which splits "Ett" into
+    "▁E tt" rather than keeping "▁Ett" whole.
+
+    The BPE model uses the same pieces and ids as the Unigram model,
+    with the merges ranked by the scores in the SentencePiece model, so
+    that it splits words the same way SentencePiece does.  The user
+    defined symbols of the SentencePiece model become added tokens, as
+    in transformers 4, which keeps them whole.  For example, a word
+    which is only "." is the piece "." rather than "▁ ." when "." is
+    a user defined symbol.  Tokenizers built from a tokenizer.json, or
+    from a SentencePiece Unigram model, are left as they are.
+    """
+    backend = getattr(tokenizer, "backend_tokenizer", None)
+    if backend is None:
+        return
+    model_state = json.loads(backend.to_str()).get("model", {})
+    if model_state.get("type") != "Unigram":
+        return
+    proto = read_sentencepiece_model(tokenizer, model_name, local_files_only)
+    # model_type 2 is BPE in the SentencePiece model proto
+    if proto is None or proto.trainer_spec.model_type != 2:
+        return
+    if read_tokenizer_json(model_name, local_files_only) is not None:
+        return
+
+    from tokenizers.models import BPE
+
+    scores = [(piece, score) for piece, score in model_state["vocab"]]
+    vocab = {piece: idx for idx, (piece, _) in enumerate(scores)}
+    merges = sentencepiece_bpe_merges(vocab, scores)
+    backend.model = BPE(vocab, merges, unk_token=proto.trainer_spec.unk_piece, fuse_unk=True,
+                        byte_fallback=proto.trainer_spec.byte_fallback, dropout=None)
+    # type 4 is USER_DEFINED in the SentencePiece model proto
+    user_defined = [piece.piece for piece in proto.pieces if piece.type == 4]
+    if user_defined:
+        from tokenizers import AddedToken
+        tokenizer.add_tokens([AddedToken(piece, normalized=False, special=False) for piece in user_defined])
+    logger.debug("Rebuilt the tokenizer for %s as a BPE model, as its SentencePiece model is a BPE model", model_name)
+
 class GatedTransformerError(OSError):
     """
     A transformer is gated on HuggingFace, and the current user cannot download it
@@ -288,6 +378,7 @@ def load_tokenizer(model_name, tokenizer_kwargs=None, local_files_only=False):
             bert_tokenizer = load_tokenizer_json(model_name, tokenizer_kwargs, local_files_only)
         else:
             use_tokenizer_json_pipeline(bert_tokenizer, model_name, local_files_only)
+            use_sentencepiece_model_type(bert_tokenizer, model_name, local_files_only)
         # transformers 5 builds a tokenizer even when the model has no
         # vocabulary file for its tokenizer class, such as
         # altsoph/bert-base-ancientgreek-uncased, which has no tokenizer

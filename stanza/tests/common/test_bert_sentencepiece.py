@@ -1,0 +1,108 @@
+"""
+Test that tokenizers built from a SentencePiece model split words the way SentencePiece does
+
+The models are trained here on a small made up corpus, so the tests do
+not need to download anything.  SentencePiece itself is the reference:
+the tokenizer from load_tokenizer should give the same pieces as
+SentencePieceProcessor for each sentence.
+"""
+
+import json
+import random
+
+import pytest
+import sentencepiece as spm
+
+from stanza.models.common.bert_embedding import load_tokenizer, sentencepiece_bpe_merges
+
+pytestmark = [pytest.mark.travis, pytest.mark.pipeline]
+
+SYLLABLES = ["kib", "butz", "grund", "arna", "ska", "ll", "ly", "da", "fa", "der", "vik", "tig", "aste",
+             "le", "den", "gö", "te", "borg", "stock", "holm", "sven", "ett", "av", "de", "din", "hus",
+             "båt", "ö", "är", "ning", "ar", "na", "het", "lig"]
+
+def make_sentences(num_sentences, seed):
+    generator = random.Random(seed)
+    def word():
+        return "".join(generator.choice(SYLLABLES) for _ in range(generator.randint(1, 4)))
+    sentences = []
+    for _ in range(num_sentences):
+        words = [word() for _ in range(10)]
+        words[0] = words[0].capitalize()
+        sentences.append(" ".join(words) + " .")
+    return sentences
+
+def write_albert_model(path, model_type, user_defined_symbols=()):
+    """
+    Train a SentencePiece model of the given type and write it as an ALBERT model which keeps case and accents
+    """
+    path.mkdir()
+    corpus = path / "corpus.txt"
+    with open(corpus, "w", encoding="utf-8") as fout:
+        fout.write("\n".join(make_sentences(2000, 1)))
+    spm.SentencePieceTrainer.train(input=str(corpus), model_prefix=str(path / "spiece"), vocab_size=300,
+                                   model_type=model_type, minloglevel=2, character_coverage=1.0,
+                                   pad_id=0, unk_id=1, bos_id=-1, eos_id=-1,
+                                   control_symbols=["[CLS]", "[SEP]", "[MASK]"],
+                                   user_defined_symbols=list(user_defined_symbols))
+    with open(path / "config.json", "w", encoding="utf-8") as fout:
+        json.dump({"model_type": "albert", "architectures": ["AlbertModel"]}, fout)
+    with open(path / "tokenizer_config.json", "w", encoding="utf-8") as fout:
+        json.dump({"tokenizer_class": "AlbertTokenizer", "do_lower_case": False, "keep_accents": True}, fout)
+    return str(path)
+
+def check_matches_sentencepiece(model_dir):
+    processor = spm.SentencePieceProcessor(model_file=model_dir + "/spiece.model")
+    tokenizer = load_tokenizer(model_dir)
+    for sentence in make_sentences(50, 2):
+        tokenized = tokenizer([sentence.split()], is_split_into_words=True, add_special_tokens=False)
+        pieces = tokenizer.convert_ids_to_tokens(tokenized["input_ids"][0])
+        assert pieces == processor.encode(sentence, out_type=str)
+    return tokenizer
+
+def model_type(tokenizer):
+    return json.loads(tokenizer.backend_tokenizer.to_str())["model"]["type"]
+
+def test_bpe_model(tmp_path):
+    """
+    A SentencePiece BPE model gives a BPE tokenizer which splits words as SentencePiece does
+    """
+    tokenizer = check_matches_sentencepiece(write_albert_model(tmp_path / "bpe", "bpe"))
+    assert model_type(tokenizer) == "BPE"
+
+def test_unigram_model(tmp_path):
+    """
+    A SentencePiece Unigram model stays a Unigram tokenizer
+    """
+    tokenizer = check_matches_sentencepiece(write_albert_model(tmp_path / "unigram", "unigram"))
+    assert model_type(tokenizer) == "Unigram"
+
+def test_bpe_user_defined_symbols(tmp_path):
+    """
+    The user defined symbols of a SentencePiece BPE model stay whole
+
+    The sentences end with a word which is only ".", a user defined
+    symbol here.  It is the piece "." without a space marker before
+    it, which is how SentencePiece splits the sentence when the "." is
+    attached to the word before it
+    """
+    model_dir = write_albert_model(tmp_path / "bpe", "bpe", user_defined_symbols=["."])
+    processor = spm.SentencePieceProcessor(model_file=model_dir + "/spiece.model")
+    tokenizer = load_tokenizer(model_dir)
+    assert model_type(tokenizer) == "BPE"
+    for sentence in make_sentences(50, 2):
+        tokenized = tokenizer([sentence.split()], is_split_into_words=True, add_special_tokens=False)
+        pieces = tokenizer.convert_ids_to_tokens(tokenized["input_ids"][0])
+        assert sentence.endswith(" .")
+        assert pieces == processor.encode(sentence[:-2] + ".", out_type=str)
+        assert pieces[-1] == "."
+
+def test_bpe_merges():
+    """
+    Merges are ranked by the score of the piece they build.  A piece
+    which can be split more than one way gets a merge for each split,
+    with the longer left piece first
+    """
+    scores = [("a", 0.0), ("b", 0.0), ("c", 0.0), ("ab", -1.0), ("abc", -3.0), ("bc", -2.0)]
+    vocab = {piece: idx for idx, (piece, _) in enumerate(scores)}
+    assert sentencepiece_bpe_merges(vocab, scores) == [("a", "b"), ("b", "c"), ("ab", "c"), ("a", "bc")]
