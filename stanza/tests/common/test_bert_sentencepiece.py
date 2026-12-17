@@ -9,9 +9,11 @@ SentencePieceProcessor for each sentence.
 
 import json
 import random
+import shutil
 
 import pytest
 import sentencepiece as spm
+import transformers
 
 from stanza.models.common.bert_embedding import load_tokenizer, sentencepiece_bpe_merges
 
@@ -96,6 +98,42 @@ def test_bpe_user_defined_symbols(tmp_path):
         assert sentence.endswith(" .")
         assert pieces == processor.encode(sentence[:-2] + ".", out_type=str)
         assert pieces[-1] == "."
+
+def write_unk_first_model(path, tokenizer_class):
+    """
+    Train a SentencePiece Unigram model with <unk> at id 0, as in the rinna models, and write it for tokenizer_class
+    """
+    path.mkdir()
+    corpus = path / "corpus.txt"
+    with open(corpus, "w", encoding="utf-8") as fout:
+        fout.write("\n".join(make_sentences(2000, 1)))
+    spm.SentencePieceTrainer.train(input=str(corpus), model_prefix=str(path / "spiece"), vocab_size=300,
+                                   model_type="unigram", minloglevel=2, character_coverage=1.0,
+                                   unk_id=0, pad_id=1, bos_id=2, eos_id=3)
+    # each class looks for its SentencePiece model by its own file name
+    vocab_file = getattr(transformers, tokenizer_class).vocab_files_names["vocab_file"]
+    if vocab_file != "spiece.model":
+        shutil.copy(path / "spiece.model", path / vocab_file)
+    with open(path / "tokenizer_config.json", "w", encoding="utf-8") as fout:
+        json.dump({"tokenizer_class": tokenizer_class, "unk_token": "<unk>", "pad_token": "<pad>",
+                   "bos_token": "<s>", "eos_token": "</s>", "extra_ids": 0}, fout)
+    return str(path)
+
+@pytest.mark.parametrize("tokenizer_class", ["T5Tokenizer", "RemBertTokenizer"])
+def test_unk_id(tmp_path, tokenizer_class):
+    """
+    Unknown characters become the unk_token of the vocabulary, wherever it is
+
+    Here <unk> is id 0 and <s> is id 2, the id some tokenizer classes use for unknown pieces
+    """
+    model_dir = write_unk_first_model(tmp_path / tokenizer_class, tokenizer_class)
+    processor = spm.SentencePieceProcessor(model_file=model_dir + "/spiece.model")
+    tokenizer = load_tokenizer(model_dir)
+    assert tokenizer.unk_token_id == 0
+    words = ["Kibbutz", "XYZ", "grundarna"]
+    ids = tokenizer([words], is_split_into_words=True, add_special_tokens=False)["input_ids"][0]
+    assert 0 in ids
+    assert ids == processor.encode(" ".join(words))
 
 def test_bpe_merges():
     """
