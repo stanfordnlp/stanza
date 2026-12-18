@@ -750,3 +750,34 @@ def test_predict_legal_fallback(pretrain_file, monkeypatch):
         _, pred_trans, scores = model.predict(states)
     assert pred_trans == [legal, legal]
     assert torch.allclose(scores, predictions[:, worst])
+
+def test_word_position_dropout(pretrain_file):
+    """
+    --word_position_dropout zeroes whole word vectors going into the word LSTM, only when training
+    """
+    model = build_model(pretrain_file, '--word_position_dropout', '1.0')
+    lstm_inputs = []
+    def capture(module, args):
+        lstm_inputs.append(args[0].data)
+    hook = model.word_lstm.register_forward_pre_hook(capture)
+    try:
+        model.train()
+        test_parse_transitions.build_initial_state(model, 2)
+        assert torch.all(lstm_inputs[-1] == 0.0)
+
+        model.eval()
+        test_parse_transitions.build_initial_state(model, 2)
+        assert torch.all(torch.any(lstm_inputs[-1] != 0.0, dim=1))
+    finally:
+        hook.remove()
+
+@pytest.mark.parametrize("boundaries", ["none", "everything"])
+def test_forward_word_position_dropout(pretrain_file, boundaries):
+    """
+    A model with --word_position_dropout runs in both training and eval mode
+    """
+    model = build_model(pretrain_file, '--word_position_dropout', '0.5', '--sentence_boundary_vectors', boundaries)
+    model.train()
+    run_forward_checks(model, num_states=3)
+    model.eval()
+    run_forward_checks(model, num_states=3)

@@ -255,6 +255,13 @@ class TestTrainer:
                                 extra_args=['--no_multistage', '--learning_rate_patience', '0', '--learning_rate_cooldown', '0'])
         assert re.search(r"Updating learning rate at epoch [0-9]+: base/lstm_bias [0-9.]+ -> [0-9.]+", caplog.text)
 
+    def test_train_word_position_dropout(self, wordvec_pretrain_file):
+        """
+        Training runs with --word_position_dropout
+        """
+        with tempfile.TemporaryDirectory(dir=TEST_WORKING_DIR) as tmpdirname:
+            self.run_train_test(wordvec_pretrain_file, tmpdirname, num_epochs=2, extra_args=['--word_position_dropout', '0.2'])
+
     def test_relearn_structure(self, wordvec_pretrain_file):
         """
         Test that starting a trainer with --relearn_structure copies the old model
