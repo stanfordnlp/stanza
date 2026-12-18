@@ -629,6 +629,24 @@ def build_argparse():
     # trial, continued to give extremely similar results over time.
     # No attempt has been made to test the different dropouts separately...
     parser.add_argument('--word_dropout', default=0.2, type=float, help='Dropout on the word embedding')
+    # Experiments with --word_position_dropout on id_icon in Dec 2026, with
+    # peft and the default transformer.  These runs used a version which
+    # never dropped the sentence boundary vectors, about a tenth of the
+    # positions in an id_icon sentence.  Five seeds each, final dev and
+    # test F1 as mean (std), then the change from no word position
+    # dropout with the p-value of a Welch t-test:
+    #
+    #   dropout  dev           test          dev change    test change
+    #   0        89.07 (0.20)  88.23 (0.24)
+    #   0.1      89.13 (0.15)  88.21 (0.17)  +0.06 p=0.62  -0.03 p=0.86
+    #   0.2      89.01 (0.19)  88.17 (0.39)  -0.06 p=0.63  -0.06 p=0.78
+    #   0.25     89.13 (0.12)  88.29 (0.21)  +0.06 p=0.58  +0.05 p=0.71
+    #   0.3      89.03 (0.09)  88.07 (0.28)  -0.04 p=0.72  -0.17 p=0.34
+    #
+    # None of the changes is significant, and there is no trend with the
+    # dropout rate.  Dropping even 0.3 of the words does not hurt, perhaps
+    # because the transformer vectors of the neighboring words still
+    # carry most of what a dropped word contributes.
     parser.add_argument('--word_position_dropout', default=0.0, type=float, help='When training, how often to zero the entire input vector of a word, including its transformer vector')
     parser.add_argument('--predict_dropout', default=0.2, type=float, help='Dropout on the final prediction layer')
     # lstm_dropout has not been fully tested yet
