@@ -1,3 +1,5 @@
+import copy
+import json
 import math
 import logging
 from contextlib import contextmanager
@@ -14,6 +16,15 @@ BERT_ARGS = {
     "vinai/phobert-base": { "use_fast": True },
     "vinai/phobert-large": { "use_fast": True },
 }
+
+# The IndoBERT-lite models are ALBERT models with a BERT WordPiece
+# vocab.txt and no tokenizer class in their tokenizer_config.json, so
+# AutoTokenizer picks the ALBERT tokenizer from the model type, which
+# needs a SentencePiece model they do not have.  Their model card loads
+# them with BertTokenizer
+BERT_ARGS.update({model_name: { "tokenizer_type": "bert" }
+                  for model_name in ("indobenchmark/indobert-lite-base-p1", "indobenchmark/indobert-lite-base-p2",
+                                     "indobenchmark/indobert-lite-large-p1", "indobenchmark/indobert-lite-large-p2")})
 
 # The rinna Japanese transformers.  They were pretrained on Japanese
 # text, which has no spaces, so the space marker which the tokenizer's
@@ -50,9 +61,331 @@ def update_max_length(model_name, tokenizer):
                       'rmihaylov/bert-base-theseus-bg',
                       'NYTK/electra-small-discriminator-hungarian',
                       'ibm-research/ia-multilingual-original-script-roberta',
-                      'ibm-research/ia-multilingual-transliterated-roberta'):
+                      'ibm-research/ia-multilingual-transliterated-roberta',
+                      'AiLab-IMCS-UL/lv-deberta-base',
+                      'AiLab-IMCS-UL/lv-roberta-base'):
         tokenizer.model_max_length = 512
 
+
+def read_tokenizer_json(model_name, local_files_only=False):
+    """
+    The model's tokenizer.json as a tokenizers.Tokenizer, or None if it has none
+    """
+    from tokenizers import Tokenizer
+    from transformers.utils import cached_file
+
+    path = cached_file(model_name, "tokenizer.json", local_files_only=local_files_only,
+                       _raise_exceptions_for_missing_entries=False,
+                       _raise_exceptions_for_connection_errors=False)
+    if path is None:
+        return None
+    return Tokenizer.from_file(path)
+
+def prefix_space_settings(node):
+    """
+    Turn on the prefix space in the first ByteLevel or Metaspace step of a pre-tokenizer state
+
+    This does what add_prefix_space=True does for the tokenizer
+    classes, so that each word given with is_split_into_words starts
+    with a space marker.
+
+    Only the first such step marks where words start.  A later step
+    can have another job, such as the ByteLevel step after the
+    Metaspace step in AiLab-IMCS-UL/lv-deberta-base, which only
+    encodes the bytes, so it is left as it is.  Turning on its prefix
+    space would put a bare space piece in front of every piece.  A
+    Metaspace with prepend_scheme never is also left as it is.
+
+    Returns a new state, leaving the given one unchanged
+    """
+    node = copy.deepcopy(node)
+
+    def turn_on(step):
+        """
+        Turn on the prefix space in the first ByteLevel or Metaspace
+        step within step.  Returns True once it has found one
+        """
+        if isinstance(step, list):
+            return any(turn_on(x) for x in step)
+        if not isinstance(step, dict):
+            return False
+        if step.get("type") == "ByteLevel":
+            step["add_prefix_space"] = True
+            return True
+        if step.get("type") == "Metaspace":
+            if step.get("prepend_scheme") == "first":
+                step["prepend_scheme"] = "always"
+            return True
+        return any(turn_on(value) for value in step.values())
+
+    turn_on(node)
+    return node
+
+def set_prefix_space(backend):
+    """
+    Turn on the prefix space in the pre-tokenizer of a tokenizers.Tokenizer, in place
+    """
+    from tokenizers import Tokenizer
+
+    state = json.loads(backend.to_str())
+    if state.get("pre_tokenizer") is not None:
+        state["pre_tokenizer"] = prefix_space_settings(state["pre_tokenizer"])
+        backend.pre_tokenizer = Tokenizer.from_str(json.dumps(state)).pre_tokenizer
+
+def use_tokenizer_json_pipeline(tokenizer, model_name, local_files_only=False):
+    """
+    Give a loaded tokenizer the normalizer and pre-tokenizer from the model's tokenizer.json
+
+    AutoTokenizer builds the tokenizer class named in
+    tokenizer_config.json, and in transformers 5 that class builds its
+    own normalizer and pre-tokenizer rather than using the ones in
+    tokenizer.json.  These can split words differently from
+    pretraining.  For example:
+
+      DTAI-KULeuven/robbert-2023-dutch-large names RobertaTokenizer,
+      but its tokenizer.json splits words at punctuation before the
+      ByteLevel step, which RobertaTokenizer leaves out
+
+      lgessler/microbert-ancient-greek-m names BertTokenizer, but its
+      tokenizer.json normalizes with NFD and lowercasing and keeps the
+      accents, whereas the BertNormalizer which BertTokenizer builds
+      strips them
+
+    The pre-tokenizer from tokenizer.json is used with the prefix space
+    turned on.  The normalizer from tokenizer.json is used as well,
+    unless both it and the class's normalizer are BertNormalizers, in
+    which case the class's is kept, as it follows tokenizer_config.json
+    settings such as do_lower_case.  This is how the tokenizer classes
+    in transformers 4 used tokenizer.json.  The special tokens and other
+    settings come from the tokenizer class.
+
+    The tokenizer is left as it is if it has no tokenizers backend, if
+    the model has no tokenizer.json, or if the tokenizer.json has no
+    pre-tokenizer.  Some tokenizer.json files, such as those of
+    LLaMA 2 models, mark spaces in the normalizer and have no
+    pre-tokenizer, which only works with the normalizer and
+    pre-tokenizer from the same place.
+    """
+    backend = getattr(tokenizer, "backend_tokenizer", None)
+    if backend is None:
+        return
+    file_tokenizer = read_tokenizer_json(model_name, local_files_only)
+    if file_tokenizer is None or file_tokenizer.pre_tokenizer is None:
+        return
+    set_prefix_space(file_tokenizer)
+    previous = json.loads(backend.to_str())
+
+    backend.pre_tokenizer = file_tokenizer.pre_tokenizer
+    file_normalizer = json.loads(file_tokenizer.to_str()).get("normalizer")
+    class_normalizer = previous.get("normalizer")
+    both_bert = (file_normalizer is not None and class_normalizer is not None and
+                 file_normalizer.get("type") == "BertNormalizer" and class_normalizer.get("type") == "BertNormalizer")
+    if not both_bert:
+        backend.normalizer = file_tokenizer.normalizer
+
+    current = json.loads(backend.to_str())
+    for part in ("normalizer", "pre_tokenizer"):
+        if current.get(part) != previous.get(part):
+            logger.debug("Using the %s from tokenizer.json for %s in place of the one from its tokenizer class", part, model_name)
+
+def load_tokenizer_json(model_name, tokenizer_kwargs=None, local_files_only=False):
+    """
+    Build the tokenizer from the model's tokenizer.json as written,
+    except that each word gets a prefix space
+
+    TokenizersBackend reads tokenizer.json directly in transformers 5,
+    whatever class tokenizer_config.json names.  In transformers 4, the
+    same class is PreTrainedTokenizerFast.  It does not take
+    add_prefix_space, so the prefix space is set in the pre-tokenizer
+    here instead.
+    """
+    try:
+        from transformers import TokenizersBackend
+    except ImportError:
+        from transformers import PreTrainedTokenizerFast as TokenizersBackend
+
+    backend_args = dict(tokenizer_kwargs) if tokenizer_kwargs else dict()
+    backend_args['local_files_only'] = local_files_only
+    tokenizer = TokenizersBackend.from_pretrained(model_name, **backend_args)
+    set_prefix_space(tokenizer.backend_tokenizer)
+    return tokenizer
+
+def read_sentencepiece_model(tokenizer, model_name, local_files_only=False):
+    """
+    The SentencePiece model file a tokenizer class reads, as a ModelProto, or None if the model has none
+    """
+    vocab_file = getattr(tokenizer, "vocab_files_names", {}).get("vocab_file")
+    if not vocab_file or not vocab_file.endswith(".model"):
+        return None
+    from transformers.convert_slow_tokenizer import import_protobuf
+    from transformers.utils import cached_file
+
+    path = cached_file(model_name, vocab_file, local_files_only=local_files_only,
+                       _raise_exceptions_for_missing_entries=False,
+                       _raise_exceptions_for_connection_errors=False)
+    if path is None:
+        return None
+    proto = import_protobuf().ModelProto()
+    with open(path, "rb") as fin:
+        proto.ParseFromString(fin.read())
+    return proto
+
+def sentencepiece_bpe_merges(vocab, scores):
+    """
+    The merges of a SentencePiece BPE model, in the order they are applied
+
+    A SentencePiece BPE model keeps its pieces with a score for each,
+    which is higher for pieces merged earlier, rather than a list of
+    merges.  Each way of splitting a piece into two pieces which are
+    both in the vocabulary is a merge, ranked by the score of the piece
+    it builds.
+
+    vocab maps each piece to its id, and scores is a list of (piece, score)
+    """
+    merges = []
+    for piece, score in scores:
+        splits = [(piece[:idx], piece[idx:]) for idx in range(1, len(piece))
+                  if piece[:idx] in vocab and piece[idx:] in vocab]
+        splits.sort(key=lambda split: (vocab[split[0]], vocab[split[1]]))
+        merges.extend((score, left, right) for left, right in splits)
+    # sorting is stable, so merges with the same score keep the order of the ids
+    merges.sort(key=lambda merge: (merge[0], len(merge[1]), len(merge[2])), reverse=True)
+    return [(left, right) for _, left, right in merges]
+
+def use_sentencepiece_model_type(tokenizer, model_name, local_files_only=False):
+    """
+    Rebuild a tokenizer's Unigram model as BPE if its SentencePiece model is a BPE model
+
+    SentencePiece models are either Unigram or BPE models.  In
+    transformers 5, tokenizer classes such as AlbertTokenizer build a
+    Unigram model from the SentencePiece model whichever kind it is.
+    With the scores of a BPE model, a Unigram model splits words into
+    much smaller pieces than the SentencePiece model does, such as
+    KBLab/albert-base-swedish-cased-alpha, which splits "Ett" into
+    "▁E tt" rather than keeping "▁Ett" whole.
+
+    The BPE model uses the same pieces and ids as the Unigram model,
+    with the merges ranked by the scores in the SentencePiece model, so
+    that it splits words the same way SentencePiece does.  The user
+    defined symbols of the SentencePiece model become added tokens, as
+    in transformers 4, which keeps them whole.  For example, a word
+    which is only "." is the piece "." rather than "▁ ." when "." is
+    a user defined symbol.  Tokenizers built from a tokenizer.json, or
+    from a SentencePiece Unigram model, are left as they are.
+    """
+    backend = getattr(tokenizer, "backend_tokenizer", None)
+    if backend is None:
+        return
+    model_state = json.loads(backend.to_str()).get("model", {})
+    if model_state.get("type") != "Unigram":
+        return
+    proto = read_sentencepiece_model(tokenizer, model_name, local_files_only)
+    # model_type 2 is BPE in the SentencePiece model proto
+    if proto is None or proto.trainer_spec.model_type != 2:
+        return
+    if read_tokenizer_json(model_name, local_files_only) is not None:
+        return
+
+    from tokenizers.models import BPE
+
+    scores = [(piece, score) for piece, score in model_state["vocab"]]
+    vocab = {piece: idx for idx, (piece, _) in enumerate(scores)}
+    merges = sentencepiece_bpe_merges(vocab, scores)
+    backend.model = BPE(vocab, merges, unk_token=proto.trainer_spec.unk_piece, fuse_unk=True,
+                        byte_fallback=proto.trainer_spec.byte_fallback, dropout=None)
+    # type 4 is USER_DEFINED in the SentencePiece model proto
+    user_defined = [piece.piece for piece in proto.pieces if piece.type == 4]
+    if user_defined:
+        from tokenizers import AddedToken
+        tokenizer.add_tokens([AddedToken(piece, normalized=False, special=False) for piece in user_defined])
+    logger.debug("Rebuilt the tokenizer for %s as a BPE model, as its SentencePiece model is a BPE model", model_name)
+
+def use_unk_token_id(tokenizer, model_name):
+    """
+    Make a tokenizer's Unigram model use the id of its unk_token for unknown pieces
+
+    In transformers 5, some tokenizer classes build their Unigram model
+    with a fixed unknown id rather than the id of the unk_token in the
+    model's vocabulary.  T5Tokenizer and RemBertTokenizer use id 2.
+    rinna/japanese-roberta-base has <unk> at id 0 and </s> at id 2, so
+    words with unknown characters, such as "ED" and "CPU", get </s> in
+    place of <unk>.  The tokenizer's unk_token_id is still correct, so
+    the Unigram model is rebuilt with it.
+
+    See https://github.com/huggingface/transformers/issues/50851
+    """
+    backend = getattr(tokenizer, "backend_tokenizer", None)
+    if backend is None or tokenizer.unk_token_id is None:
+        return
+    model_state = json.loads(backend.to_str()).get("model", {})
+    if model_state.get("type") != "Unigram" or model_state.get("unk_id") == tokenizer.unk_token_id:
+        return
+
+    from tokenizers.models import Unigram
+
+    vocab = [(piece, score) for piece, score in model_state["vocab"]]
+    if tokenizer.unk_token_id >= len(vocab) or vocab[tokenizer.unk_token_id][0] != tokenizer.unk_token:
+        return
+    logger.debug("The tokenizer for %s uses id %s for unknown pieces rather than the id of %s, %d.  Rebuilding its Unigram model with id %d",
+                 model_name, model_state.get("unk_id"), tokenizer.unk_token, tokenizer.unk_token_id, tokenizer.unk_token_id)
+    backend.model = Unigram(vocab, unk_id=tokenizer.unk_token_id, byte_fallback=model_state.get("byte_fallback", False))
+
+def read_vocab_txt(tokenizer, model_name, local_files_only=False):
+    """
+    The WordPiece vocabulary file a tokenizer class reads, as a dict from each line to its line number, or None if the model has none
+
+    Only the newline is removed from each line.  A few vocabularies
+    have pieces which end in other whitespace, such as the no-break
+    spaces in google/muril-base-cased
+    """
+    vocab_file = getattr(tokenizer, "vocab_files_names", {}).get("vocab_file")
+    if not vocab_file or not vocab_file.endswith(".txt"):
+        return None
+    from transformers.utils import cached_file
+
+    path = cached_file(model_name, vocab_file, local_files_only=local_files_only,
+                       _raise_exceptions_for_missing_entries=False,
+                       _raise_exceptions_for_connection_errors=False)
+    if path is None:
+        return None
+    vocab = {}
+    with open(path, encoding="utf-8") as fin:
+        for idx, line in enumerate(fin):
+            vocab[line.rstrip("\n")] = idx
+    return vocab
+
+def use_vocab_txt_lines(tokenizer, model_name, local_files_only=False):
+    """
+    Rebuild a tokenizer's WordPiece model from the lines of its vocab.txt if its vocabulary differs from them
+
+    In transformers 5, BertTokenizer gives the path of vocab.txt to the
+    WordPiece model of the tokenizers library, which strips whitespace
+    from both ends of each line.  google/muril-base-cased has pieces
+    such as "छ\u202f" and "ସମୂହ\xa0", which become "छ" and "ସମୂହ" and
+    take the place of those pieces, so the words get the ids of pieces
+    the transformer saw much less often.  The vocabulary here is read
+    with only the newline removed from each line, so each piece keeps
+    its own id.  Tokenizers built from a tokenizer.json are left as
+    they are.
+    """
+    backend = getattr(tokenizer, "backend_tokenizer", None)
+    if backend is None:
+        return
+    model_state = json.loads(backend.to_str()).get("model", {})
+    if model_state.get("type") != "WordPiece":
+        return
+    vocab = read_vocab_txt(tokenizer, model_name, local_files_only)
+    if vocab is None or vocab == model_state.get("vocab"):
+        return
+    if read_tokenizer_json(model_name, local_files_only) is not None:
+        return
+
+    from tokenizers.models import WordPiece
+
+    logger.debug("The WordPiece vocabulary of %s differs from the lines of its vocab.txt.  Rebuilding it from vocab.txt", model_name)
+    backend.model = WordPiece(vocab, unk_token=model_state["unk_token"],
+                              continuing_subword_prefix=model_state.get("continuing_subword_prefix", "##"),
+                              max_input_chars_per_word=model_state.get("max_input_chars_per_word", 100))
 
 class GatedTransformerError(OSError):
     """
@@ -115,19 +448,32 @@ def load_tokenizer(model_name, tokenizer_kwargs=None, local_files_only=False):
         try:
             with explain_gated_repo(model_name):
                 bert_tokenizer = AutoTokenizer.from_pretrained(model_name, **bert_args)
-        except ValueError as e:
-            # some models on the hub are a BPE / PreTrainedTokenizerFast
-            # but are marked as CamembertTokenizer
+        except (ValueError, TypeError) as e:
+            # The vocabulary in tokenizer.json might not fit the class
+            # named in tokenizer_config.json, such as the BPE
+            # vocabularies of the sloberta models, which are named as
+            # CamembertTokenizer, and of EMBEDDIA/litlat-bert, which is
+            # named as XLMRobertaTokenizer.  Depending on the class,
+            # building it fails with a ValueError or a TypeError.
             # see https://github.com/huggingface/transformers/issues/44488
-            if model_name in ("cjvt/sloberta-sleng",
-                              "cjvt/sleng-bert",
-                              "EMBEDDIA/sloberta"):
-                from transformers import TokenizersBackend
-                backend_args = dict(tokenizer_kwargs) if tokenizer_kwargs else dict()
-                backend_args['local_files_only'] = local_files_only
-                bert_tokenizer = TokenizersBackend.from_pretrained(model_name, **backend_args)
-            else:
+            if read_tokenizer_json(model_name, local_files_only) is None:
                 raise
+            logger.debug("Could not build the tokenizer class named for %s (%s).  Building it from its tokenizer.json instead", model_name, e)
+            bert_tokenizer = load_tokenizer_json(model_name, tokenizer_kwargs, local_files_only)
+        else:
+            use_tokenizer_json_pipeline(bert_tokenizer, model_name, local_files_only)
+            use_sentencepiece_model_type(bert_tokenizer, model_name, local_files_only)
+            use_unk_token_id(bert_tokenizer, model_name)
+            use_vocab_txt_lines(bert_tokenizer, model_name, local_files_only)
+        # transformers 5 builds a tokenizer even when the model has no
+        # vocabulary file for its tokenizer class, such as
+        # altsoph/bert-base-ancientgreek-uncased, which has no tokenizer
+        # files at all.  It has only the special tokens, so every word
+        # would become an unknown token
+        if len(bert_tokenizer) <= len(bert_tokenizer.all_special_tokens):
+            raise OSError("The tokenizer for %s has no vocabulary besides its special tokens.  "
+                          "Its files on HuggingFace probably do not include a vocabulary for its tokenizer class %s, "
+                          "such as vocab.txt or tokenizer.json" % (model_name, type(bert_tokenizer).__name__))
         update_max_length(model_name, bert_tokenizer)
         if model_name == 'princeton-nlp/Sheared-LLaMA-1.3B':
             bert_tokenizer.pad_token = bert_tokenizer.eos_token
