@@ -1,6 +1,8 @@
 """
-Tests for how constituency_parser.parse_args resolves the transformer finetuning flags
+Tests for how constituency_parser resolves the transformer finetuning flags and builds the save name
 """
+
+import os
 
 import pytest
 
@@ -43,3 +45,13 @@ def test_no_peft():
     args = parse()
     assert not args['bert_finetune']
     assert not args['stage1_bert_finetune']
+
+def test_save_name_word_position_dropout():
+    """
+    {word_position_dropout} in the save_name is empty unless word positions are dropped
+    """
+    args = parse('--save_name', '{shorthand}_{word_position_dropout}_constituency.pt', '--shorthand', 'id_icon', '--save_dir', 'saved_models')
+    assert constituency_parser.build_model_filename(args) == os.path.join('saved_models', 'id_icon_constituency.pt')
+
+    args = parse('--save_name', '{shorthand}_{word_position_dropout}_constituency.pt', '--shorthand', 'id_icon', '--save_dir', 'saved_models', '--word_position_dropout', '0.2')
+    assert constituency_parser.build_model_filename(args) == os.path.join('saved_models', 'id_icon_wpd0.2_constituency.pt')
