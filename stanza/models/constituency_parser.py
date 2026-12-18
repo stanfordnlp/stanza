@@ -629,6 +629,7 @@ def build_argparse():
     # trial, continued to give extremely similar results over time.
     # No attempt has been made to test the different dropouts separately...
     parser.add_argument('--word_dropout', default=0.2, type=float, help='Dropout on the word embedding')
+    parser.add_argument('--word_position_dropout', default=0.0, type=float, help='When training, how often to zero the entire input vector of a word, including its transformer vector')
     parser.add_argument('--predict_dropout', default=0.2, type=float, help='Dropout on the final prediction layer')
     # lstm_dropout has not been fully tested yet
     # one experiment after 200 iterations (after retagging, so scores are lower than some other experiments):

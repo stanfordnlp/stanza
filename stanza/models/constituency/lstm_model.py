@@ -41,6 +41,7 @@ from stanza.models.common.bert_embedding import extract_bert_embeddings
 from stanza.models.common.maxout_linear import MaxoutLinear
 from stanza.models.common.relative_attn import RelativeAttention
 from stanza.models.common.data import get_long_tensor_deferred
+from stanza.models.common.dropout import WordDropout
 from stanza.models.common.utils import attach_bert_model, build_nonlinearity, initialize_forget_gate_bias, unsort
 from stanza.models.common.vocab import PAD_ID, UNK_ID
 from stanza.models.constituency.base_model import BaseModel
@@ -332,6 +333,8 @@ class LSTMModel(BaseModel, nn.Module):
         self.lstm_layer_dropout = self.args['lstm_layer_dropout']
 
         self.word_dropout = nn.Dropout(self.args['word_dropout'])
+        # zeroes the entire input vector of a word, including the sentence boundary vectors
+        self.word_position_dropout = WordDropout(self.args.get('word_position_dropout', 0.0))
         self.predict_dropout = nn.Dropout(self.args['predict_dropout'])
         self.lstm_input_dropout = nn.Dropout(self.args['lstm_input_dropout'])
 
@@ -875,6 +878,8 @@ class LSTMModel(BaseModel, nn.Module):
 
         all_word_inputs = [self.word_dropout(word_inputs) for word_inputs in all_word_inputs]
         packed_word_input = torch.nn.utils.rnn.pack_sequence(all_word_inputs, enforce_sorted=False)
+        # the packed data is every word of the batch in one (num_words, dim) tensor
+        packed_word_input = packed_word_input._replace(data=self.word_position_dropout(packed_word_input.data))
         word_output, _ = self.word_lstm(packed_word_input)
         # would like to do word_to_constituent here, but it seems PackedSequence doesn't support Linear
         # word_output will now be sentence x batch x 2*hidden_size
