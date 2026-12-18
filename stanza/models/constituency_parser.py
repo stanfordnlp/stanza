@@ -917,6 +917,8 @@ def build_model_filename(args):
     else:
         output = "%d_linear" % args['num_output_layers']
 
+    word_position_dropout = "wpd%g" % args['word_position_dropout'] if args['word_position_dropout'] > 0 else ""
+
     model_save_file = args['save_name'].format(shorthand=args['shorthand'],
                                                oracle_level=args['oracle_level'],
                                                embedding=embedding,
@@ -929,6 +931,7 @@ def build_model_filename(args):
                                                forget=forget,
                                                output=output,
                                                rattn=rattn,
+                                               word_position_dropout=word_position_dropout,
                                                seed=args['seed'])
     model_save_file = re.sub("_+", "_", model_save_file)
     logger.info("Expanded save_name: %s", model_save_file)
