@@ -437,7 +437,7 @@ class TestTokenizerExternalDict:
         del checkpoint['external_dict']
         del checkpoint['config']['external_dict_source']
         lexicon_only_model = str(tmp_path / "lexicon_only_tokenizer.pt")
-        torch.save(checkpoint, lexicon_only_model, _use_new_zipfile_serialization=False)
+        torch.save(checkpoint, lexicon_only_model)
 
         _, second_args = run_dictionary_training(tmp_path / "second", ['--external_dict_from_model', lexicon_only_model])
         checkpoint = load_checkpoint(second_args['save_name'])

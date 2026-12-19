@@ -153,7 +153,7 @@ def convert(input_path, output_path):
         if changed:
             tmp_path = output_path + ".tmp"
             logger.info("Writing to %s ...", tmp_path)
-            torch.save(checkpoint, tmp_path, _use_new_zipfile_serialization=False)
+            torch.save(checkpoint, tmp_path)
             os.replace(tmp_path, output_path)
             logger.info("Updated args and saved to %s", output_path)
         else:
@@ -172,7 +172,7 @@ def convert(input_path, output_path):
         checkpoint['dicts_version'] = _DICTS_VERSION_POS
         tmp_path = output_path + ".tmp"
         logger.info("Writing to %s ...", tmp_path)
-        torch.save(checkpoint, tmp_path, _use_new_zipfile_serialization=False)
+        torch.save(checkpoint, tmp_path)
         os.replace(tmp_path, output_path)
         logger.info("Saved to %s", output_path)
         return
@@ -195,7 +195,7 @@ def convert(input_path, output_path):
     # Write to a temp file first so the original is not clobbered on error
     tmp_path = output_path + ".tmp"
     logger.info("Writing to %s ...", tmp_path)
-    torch.save(checkpoint, tmp_path, _use_new_zipfile_serialization=False)
+    torch.save(checkpoint, tmp_path)
     os.replace(tmp_path, output_path)
     logger.info("Saved to %s", output_path)
 

@@ -39,7 +39,7 @@ def save_checkpoint(path, dicts, dicts_version=None):
     }
     if dicts_version is not None:
         checkpoint["dicts_version"] = dicts_version
-    torch.save(checkpoint, str(path), _use_new_zipfile_serialization=False)
+    torch.save(checkpoint, str(path))
 
 
 def load_converted_dict(path):

@@ -256,7 +256,7 @@ def condense_model(input_path: str,
     checkpoint['params']['model']  = state
 
     logger.info("Writing condensed checkpoint: %s", output_path)
-    torch.save(checkpoint, output_path, _use_new_zipfile_serialization=False)
+    torch.save(checkpoint, output_path)
     logger.info("Done.")
 
     for r in summary['results']:

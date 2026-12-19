@@ -255,7 +255,7 @@ class CharacterLanguageModel(nn.Module):
     def save(self, filename):
         os.makedirs(os.path.split(filename)[0], exist_ok=True)
         state = self.full_state()
-        torch.save(state, filename, _use_new_zipfile_serialization=False)
+        torch.save(state, filename)
 
     @classmethod
     def from_full_state(cls, state, finetune=False):
@@ -322,7 +322,7 @@ class CharacterLanguageModelTrainer():
             state['criterion'] = self.criterion.state_dict()
         if full and self.scheduler is not None:
             state['scheduler'] = self.scheduler.state_dict()
-        torch.save(state, filename, _use_new_zipfile_serialization=False)
+        torch.save(state, filename)
 
     @classmethod
     def from_new_model(cls, args, vocab):

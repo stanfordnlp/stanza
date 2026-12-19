@@ -412,7 +412,7 @@ class Trainer(object):
         save_dir = os.path.split(filename)[0]
         if save_dir:
             os.makedirs(os.path.split(filename)[0], exist_ok=True)
-        torch.save(params, filename, _use_new_zipfile_serialization=False)
+        torch.save(params, filename)
         logger.info("Model saved to {}".format(filename))
 
     def load(self, filename, args, foundation_cache, lemma_classifier_args=None):

@@ -564,8 +564,7 @@ class TestNoPlotsFlag:
             os.makedirs(out_dir)
 
             # Wrap in the structure load_checkpoint expects
-            torch.save({'params': {'model': state}}, ckpt_path,
-                       _use_new_zipfile_serialization=False)
+            torch.save({'params': {'model': state}}, ckpt_path)
 
             run_stats_mode(
                 checkpoints=[ckpt_path],
@@ -588,8 +587,7 @@ class TestNoPlotsFlag:
             out_dir   = os.path.join(d, 'out')
             os.makedirs(out_dir)
 
-            torch.save({'params': {'model': state}}, ckpt_path,
-                       _use_new_zipfile_serialization=False)
+            torch.save({'params': {'model': state}}, ckpt_path)
 
             run_stats_mode(
                 checkpoints=[ckpt_path],
