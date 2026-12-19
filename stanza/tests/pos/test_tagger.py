@@ -480,7 +480,7 @@ class TestTagger:
         checkpoint = torch.load(save_file, lambda storage, loc: storage, weights_only=True)
         checkpoint['config']['tag_columns'] = checkpoint['config']['tag_columns'][:3]
         broken_file = str(tmp_path / "broken.pt")
-        torch.save(checkpoint, broken_file, _use_new_zipfile_serialization=False)
+        torch.save(checkpoint, broken_file)
 
         with pytest.raises(ValueError):
             Trainer(pretrain=pt, model_file=broken_file)

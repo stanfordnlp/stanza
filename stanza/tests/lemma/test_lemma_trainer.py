@@ -485,7 +485,7 @@ class TestDictLemmatizer:
             'contextual': [],
         }
         save_path = str(tmp_path / "legacy_lemmatizer.pt")
-        torch.save(legacy_checkpoint, save_path, _use_new_zipfile_serialization=False)
+        torch.save(legacy_checkpoint, save_path)
 
         loaded = trainer.Trainer(model_file=save_path, device='cpu')
 
@@ -526,7 +526,7 @@ class TestDictLemmatizer:
             'contextual':   [],
         }
         save_path = str(tmp_path / "v2_lemmatizer.pt")
-        torch.save(v2_checkpoint, save_path, _use_new_zipfile_serialization=False)
+        torch.save(v2_checkpoint, save_path)
 
         with pytest.raises(ValueError, match="convert_lemma_dict.py"):
             trainer.Trainer(model_file=save_path, device='cpu')
@@ -555,7 +555,7 @@ class TestDictLemmatizer:
             'contextual': [],
         }
         save_path = str(tmp_path / "no_charlm_keys_lemmatizer.pt")
-        torch.save(legacy_checkpoint, save_path, _use_new_zipfile_serialization=False)
+        torch.save(legacy_checkpoint, save_path)
 
         # This should not raise KeyError
         loaded = trainer.Trainer(model_file=save_path, device='cpu')

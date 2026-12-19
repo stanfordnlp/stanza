@@ -190,7 +190,7 @@ class Trainer(BaseTrainer):
             from peft import get_peft_model_state_dict
             params["bert_lora"] = get_peft_model_state_dict(self.model.bert_model, adapter_name=self.model.peft_name)
         try:
-            torch.save(params, filename, _use_new_zipfile_serialization=False)
+            torch.save(params, filename)
             logger.info("Model saved to {}".format(filename))
         except (KeyboardInterrupt, SystemExit):
             raise

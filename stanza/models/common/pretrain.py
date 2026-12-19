@@ -85,7 +85,7 @@ class Pretrain:
         if directory:
             os.makedirs(directory, exist_ok=True)
         data = {'vocab': self.vocab.state_dict(), 'emb': self.emb}
-        torch.save(data, filename, _use_new_zipfile_serialization=False)
+        torch.save(data, filename)
         logger.info("Saved pretrained vocab and vectors to {}".format(filename))
 
     def write_text(self, filename, header=False):

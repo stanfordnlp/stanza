@@ -81,7 +81,7 @@ def save_torch_file(params, filename):
     tmp_filename = os.fspath(filename) + ".tmp"
     try:
         with open(tmp_filename, "wb") as fout:
-            torch.save(params, fout, _use_new_zipfile_serialization=False)
+            torch.save(params, fout)
             fout.flush()
             os.fsync(fout.fileno())
         os.replace(tmp_filename, filename)

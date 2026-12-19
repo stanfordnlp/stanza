@@ -60,7 +60,7 @@ class Trainer:
         }
         if save_optimizer and self.optimizer is not None:
             params['optimizer_state_dict'] = {opt_name: opt.state_dict() for opt_name, opt in self.optimizer.items()}
-        torch.save(params, filename, _use_new_zipfile_serialization=False)
+        torch.save(params, filename)
         logger.info("Model saved to {}".format(filename))
 
     @staticmethod
