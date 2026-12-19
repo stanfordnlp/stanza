@@ -299,9 +299,9 @@ def use_sentencepiece_model_type(tokenizer, model_state, model_name, local_files
     """
     Rebuild a tokenizer's Unigram model as BPE if its SentencePiece model is a BPE model
 
-    SentencePiece models are either Unigram or BPE models.  In
-    transformers 5, tokenizer classes such as AlbertTokenizer build a
-    Unigram model, regardless of which kind the SentencePiece model
+    SentencePiece models are either Unigram or BPE models.  As of
+    transformers 5.27.1, tokenizer classes such as AlbertTokenizer build
+    a Unigram model, regardless of which kind the SentencePiece model
     says it is.
     With the scores of a BPE model, a Unigram model splits words into
     much smaller pieces than the SentencePiece model does, such as
@@ -345,8 +345,8 @@ def use_unk_token_id(tokenizer, model_state, model_name):
     """
     Make a tokenizer's Unigram model use the id of its unk_token for unknown pieces
 
-    In transformers 5, some tokenizer classes build their Unigram model
-    with a fixed unknown id rather than the id of the unk_token in the
+    As of transformers 5.27.1, some tokenizer classes build their Unigram
+    model with a fixed unknown id rather than the id of the unk_token in the
     model's vocabulary.  T5Tokenizer and RemBertTokenizer use id 2.
     rinna/japanese-roberta-base has <unk> at id 0 and </s> at id 2, so
     words with unknown characters, such as "ED" and "CPU", get </s> in
@@ -391,8 +391,8 @@ def use_vocab_txt_lines(tokenizer, model_state, model_name, local_files_only=Fal
     """
     Rebuild a tokenizer's WordPiece model from the lines of its vocab.txt if its vocabulary differs from them
 
-    In transformers 5, BertTokenizer gives the path of vocab.txt to the
-    WordPiece model of the tokenizers library, which strips whitespace
+    As of transformers 5.27.1, BertTokenizer gives the path of vocab.txt
+    to the WordPiece model of the tokenizers library, which strips whitespace
     from both ends of each line.  google/muril-base-cased has pieces
     such as "छ\u202f" and "ସମୂହ\xa0", which become "छ" and "ସମୂହ" and
     take the place of those pieces, so the words get the ids of pieces
@@ -419,10 +419,10 @@ def repair_vocab_file_model(tokenizer, model_name, local_files_only=False):
     """
     Repair the model of a tokenizer which its class built from vocabulary files rather than a tokenizer.json
 
-    In transformers 5, tokenizer classes build their model from files
-    such as spiece.model and vocab.txt in ways which can differ from
-    the files.  The model's state is read once, and the repair for its
-    type is applied:
+    As of transformers 5.27.1, tokenizer classes build their model from
+    files such as spiece.model and vocab.txt in ways which can differ
+    from the files.  The model's state is read once, and the repair for
+    its type is applied:
 
       Unigram: rebuilt as BPE if the SentencePiece model is a BPE
       model, otherwise given the id of the unk_token for unknown pieces
@@ -430,7 +430,9 @@ def repair_vocab_file_model(tokenizer, model_name, local_files_only=False):
       WordPiece: rebuilt from the lines of vocab.txt
 
     Only for tokenizers without a tokenizer.json, which already
-    describes the model exactly as it was saved.
+    describes the model exactly as it was saved.  Each repair checks for
+    its problem first, so a model which transformers builds correctly
+    is left as it is.
     """
     backend = getattr(tokenizer, "backend_tokenizer", None)
     if backend is None:
@@ -525,7 +527,7 @@ def load_tokenizer(model_name, tokenizer_kwargs=None, local_files_only=False):
                 use_tokenizer_json_pipeline(bert_tokenizer, file_tokenizer, model_name)
             else:
                 repair_vocab_file_model(bert_tokenizer, model_name, local_files_only)
-        # transformers 5 builds a tokenizer even when the model has no
+        # transformers 5.27.1 builds a tokenizer even when the model has no
         # vocabulary file for its tokenizer class, such as
         # altsoph/bert-base-ancientgreek-uncased, which has no tokenizer
         # files at all.  It has only the special tokens, so every word

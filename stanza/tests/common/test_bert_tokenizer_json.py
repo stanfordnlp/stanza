@@ -303,8 +303,8 @@ def test_no_tokenizer_files(tmp_path):
     A model with no tokenizer files, such as altsoph/bert-base-ancientgreek-uncased,
     is an error rather than a tokenizer which turns every word into [UNK]
 
-    transformers 4 fails while loading it, and transformers 5 builds a
-    tokenizer with only the special tokens, which load_tokenizer refuses
+    transformers 4 fails while loading it, and transformers 5.27.1 builds
+    a tokenizer with only the special tokens, which load_tokenizer refuses
     """
     with open(tmp_path / "config.json", "w", encoding="utf-8") as fout:
         json.dump({"model_type": "bert", "architectures": ["BertModel"]}, fout)
