@@ -958,3 +958,19 @@ def test_compose_subtrees_offset(pretrain_file):
     assert composed[2].value == np
     assert torch.allclose(composed[2].tree_hx, np_alone[0].tree_hx, atol=1e-6)
     assert not torch.allclose(composed[1].tree_hx, composed[2].tree_hx)
+
+def test_step_path(pretrain_file):
+    """
+    In the COMPOUND schemes, a node at the bottom of a unary chain is built in the chain's step
+    """
+    tree = tree_reader.read_trees("(ROOT (S (VP (VB Seek) (NP (PRP ye)))))")[0]
+    path = (0, 0)
+    in_order = build_model(pretrain_file, '--transition_scheme', 'IN_ORDER')
+    assert in_order.step_path(tree, path) == path
+    # IN_ORDER_COMPOUND builds (S, VP) in one step, and ROOT separately
+    compound = build_model(pretrain_file, '--transition_scheme', 'IN_ORDER_COMPOUND')
+    assert compound.step_path(tree, path) == (0,)
+    assert compound.step_path(tree, (0,)) == (0,)
+    # TOP_DOWN_COMPOUND builds (ROOT, S, VP) in one step
+    top_down = build_model(pretrain_file, '--transition_scheme', 'TOP_DOWN_COMPOUND')
+    assert top_down.step_path(tree, path) == ()

@@ -1216,6 +1216,29 @@ class LSTMModel(BaseModel, nn.Module):
             constituents.append(Constituent(node, lstm_hx[:, idx], lstm_cx[:, idx] if lstm_cx is not None else None))
         return constituents
 
+    def step_path(self, tree, path):
+        """
+        Return the path to the top of the step which builds the node at the end of path
+
+        In the COMPOUND transition schemes, a unary chain and the node
+        at its bottom are built in one step, so compose_subtrees on a
+        node in the middle of a chain would use labels the model has
+        never seen.  The path returned can be composed instead.  In
+        the other schemes, each node with more than one child is built
+        in its own step, so for those nodes the path is unchanged.
+        """
+        if self.transition_scheme not in (TransitionScheme.IN_ORDER_COMPOUND, TransitionScheme.TOP_DOWN_COMPOUND):
+            return path
+        nodes = [tree]
+        for child_idx in path:
+            nodes.append(nodes[-1].children[child_idx])
+        # IN_ORDER_COMPOUND builds the root in its own Finalize step
+        min_depth = 1 if self.transition_scheme is TransitionScheme.IN_ORDER_COMPOUND else 0
+        depth = len(path)
+        while depth > min_depth and len(nodes[depth-1].children) == 1:
+            depth -= 1
+        return path[:depth]
+
     def compose_subtrees(self, word_queues, subtrees, word_offsets):
         """
         Build the Constituent for each subtree without running the transition system

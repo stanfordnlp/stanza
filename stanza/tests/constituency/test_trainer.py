@@ -1,5 +1,6 @@
-from collections import defaultdict
+from collections import defaultdict, Counter
 import logging
+import random
 import re
 import pathlib
 import tempfile
@@ -21,7 +22,9 @@ from stanza.models.constituency.parse_transitions import Transition
 from stanza.models.constituency import parser_training
 from stanza.models.constituency.parser_training import describe_lr_changes, update_bert_learning_rate
 from stanza.models.constituency import trainer
+from stanza.models.constituency import transition_sequence
 from stanza.models.constituency import tree_reader
+from stanza.models.constituency.parse_tree import Tree
 from stanza.tests import *
 
 pytestmark = [pytest.mark.pipeline, pytest.mark.travis]
@@ -261,6 +264,20 @@ class TestTrainer:
         """
         with tempfile.TemporaryDirectory(dir=TEST_WORKING_DIR) as tmpdirname:
             self.run_train_test(wordvec_pretrain_file, tmpdirname, num_epochs=2, extra_args=['--word_position_dropout', '0.2'])
+
+    def test_train_contrastive(self, wordvec_pretrain_file, caplog):
+        """
+        Training runs with the contrastive loss, and the loss is logged
+        """
+        caplog.set_level(logging.INFO, logger='stanza.constituency.trainer')
+        with tempfile.TemporaryDirectory(dir=TEST_WORKING_DIR) as tmpdirname:
+            self.run_train_test(wordvec_pretrain_file, tmpdirname, num_epochs=2,
+                                extra_args=['--contrastive_weight', '1.0', '--contrastive_min_count', '1', '--contrastive_margin', '-1.0'])
+        assert re.search(r"Using [1-9][0-9]* of [0-9]+ binary node patterns for the contrastive loss", caplog.text)
+        losses = [float(x) for x in re.findall(r"Contrastive loss for epoch: ([0-9.]+)", caplog.text)]
+        assert len(losses) == 2
+        # with a margin of -1, every flip has a loss
+        assert all(x > 0 for x in losses)
 
     def test_relearn_structure(self, wordvec_pretrain_file):
         """
@@ -892,3 +909,114 @@ def test_describe_lr_changes():
     assert describe_lr_changes([0.6 + 1e-17, 1.0, 0.0054], groups) == []
     # a group which was turned off is not described
     assert describe_lr_changes([0.6, 1.0, 0.0], groups) == []
+
+@pytest.fixture(scope="module")
+def wordvec_pretrain_file():
+    return f'{TEST_WORKING_DIR}/in/tiny_emb.pt'
+
+def test_words_before_path():
+    tree = tree_reader.read_trees("(ROOT (S (NP (PRP I)) (VP (ADVP (RB really)) (VBP hate) (NP (DT the) (NNP @MBTA)))))")[0]
+    assert parser_training.words_before_path(tree, ()) == 0
+    assert parser_training.words_before_path(tree, (0,)) == 0
+    assert parser_training.words_before_path(tree, (0, 1)) == 1
+    assert parser_training.words_before_path(tree, (0, 1, 2)) == 3
+    assert parser_training.words_before_path(tree, (0, 1, 2, 1)) == 4
+
+def test_build_contrastive_edits(wordvec_pretrain_file):
+    tr = build_trainer(wordvec_pretrain_file, '--contrastive_weight', '1.0', '--contrastive_min_count', '2')
+    trees = tree_reader.read_trees(TREEBANK)
+    counts = Counter()
+    for tree in trees:
+        tree.count_binary_nodes(counts)
+
+    args = {'contrastive_weight': 1.0, 'contrastive_min_count': 2}
+    edits = parser_training.build_contrastive_edits(tr.model, trees, args)
+    assert edits.removals == {edit for edit, count in counts.items() if count >= 2 and edit[0] != 'ROOT'}
+    assert 0 < len(edits.removals) < len(counts)
+
+    # the root is never flipped
+    args['contrastive_min_count'] = 1
+    edits = parser_training.build_contrastive_edits(tr.model, trees, args)
+    assert counts[('ROOT', 'S', 'NP', 'VP')] == 1
+    assert ('ROOT', 'S', 'NP', 'VP') not in edits.removals
+    assert edits.removals == {edit for edit in counts if edit[0] != 'ROOT'}
+
+    args['contrastive_weight'] = 0.0
+    assert parser_training.build_contrastive_edits(tr.model, trees, args) is None
+
+    args['contrastive_weight'] = 1.0
+    args['contrastive_min_count'] = 100
+    assert parser_training.build_contrastive_edits(tr.model, trees, args) is None
+
+def test_contrastive_loss(wordvec_pretrain_file):
+    """
+    The contrastive loss is a hinge on the cosine of gold and corrupted constituents
+    """
+    tr = build_trainer(wordvec_pretrain_file, '--contrastive_weight', '2.0', '--contrastive_min_count', '1')
+    model = tr.model
+    trees = tree_reader.read_trees(TREEBANK)
+    sequences = [transition_sequence.build_sequence(tree, model.transition_scheme) for tree in trees]
+    training_batch = parser_training.compose_train_data(trees, sequences)
+    args = {'contrastive_weight': 2.0, 'contrastive_min_count': 1, 'contrastive_margin': -1.0}
+    edits = parser_training.build_contrastive_edits(model, trees, args)
+
+    model.eval()
+    states = model.initial_state_from_preterminals([x.preterminals for x in training_batch], [x.tree for x in training_batch], [x.gold_sequence for x in training_batch])
+    word_queues = [state.word_queue for state in states]
+    flippable = sum(1 for tree in trees if len(tree.missing_node_flips(edits)) > 0)
+    assert flippable > 0
+
+    random.seed(1234)
+    loss = parser_training.contrastive_loss(model, training_batch, word_queues, edits, args)
+    assert loss.requires_grad
+    # recompute the cosines for the same flips with the same random seed
+    random.seed(1234)
+    similarities = []
+    for tree, word_queue in zip(trees, word_queues):
+        flips = tree.missing_node_flips(edits)
+        if len(flips) == 0:
+            continue
+        flip = random.choice(flips)
+        corrupted = tree.apply_missing_node_flip(flip)
+        offset = parser_training.words_before_path(tree, flip.path)
+        gold, bad = model.compose_subtrees([word_queue, word_queue], [tree.follow_path(flip.path), corrupted.follow_path(flip.path)], [offset, offset])
+        assert gold.value == tree.follow_path(flip.path)
+        assert bad.value == corrupted.follow_path(flip.path)
+        similarities.append(torch.nn.functional.cosine_similarity(gold.tree_hx.reshape(-1), bad.tree_hx.reshape(-1), dim=0))
+    assert len(similarities) == flippable
+    expected = 2.0 * sum(x + 1.0 for x in similarities)
+    assert torch.allclose(loss, expected, atol=1e-5)
+
+    # a margin above any possible cosine has no loss
+    args['contrastive_margin'] = 1.1
+    loss = parser_training.contrastive_loss(model, training_batch, word_queues, edits, args)
+    assert loss.item() == 0.0
+
+    # no flips at all
+    assert parser_training.contrastive_loss(model, training_batch, word_queues, Tree.prepare_flip_edits([]), args) is None
+
+def test_train_one_batch_contrastive(wordvec_pretrain_file):
+    """
+    The contrastive loss is added to the transition loss of a batch and reported separately
+    """
+    tr = build_trainer(wordvec_pretrain_file, '--contrastive_weight', '1.0', '--contrastive_min_count', '1', '--contrastive_margin', '-1.0')
+    model = tr.model
+    args = model.args
+    trees = tree_reader.read_trees(TREEBANK)
+    sequences = [transition_sequence.build_sequence(tree, model.transition_scheme) for tree in trees]
+    training_batch = parser_training.compose_train_data(trees, sequences)
+    transition_tensors = {x: torch.tensor(y, device=tr.device).unsqueeze(0) for (y, x) in enumerate(tr.transitions)}
+    loss_function = nn.CrossEntropyLoss(reduction='sum')
+    edits = parser_training.build_contrastive_edits(model, trees, args)
+
+    model.train()
+    set_random_seed(1000)
+    without_stats = parser_training.train_model_one_batch(1, 0, model, training_batch, transition_tensors, lambda x: x, loss_function, None, args)
+    assert without_stats.contrastive_loss == 0.0
+    tr.optimizer.zero_grad()
+
+    set_random_seed(1000)
+    stats = parser_training.train_model_one_batch(1, 0, model, training_batch, transition_tensors, lambda x: x, loss_function, None, args, edits)
+    assert stats.contrastive_loss > 0.0
+    # same seed, so the transition loss is the same and the difference is the contrastive loss
+    assert stats.epoch_loss == pytest.approx(without_stats.epoch_loss + stats.contrastive_loss, rel=1e-4)

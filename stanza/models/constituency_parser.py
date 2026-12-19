@@ -599,6 +599,66 @@ def build_argparse():
     parser.add_argument('--loss_focal_gamma', default=2, type=float, help='gamma value for a focal loss')
     parser.add_argument('--loss_reg_lambda', default=0.003, type=float, help='reg_lambda for large margin loss')
 
+    # A contrastive loss using only negative examples.  For each training
+    # tree, one node is removed or added somewhere in the tree, using a
+    # (parent, binary, left, right) pattern of binary nodes seen in the
+    # training trees.  The smallest constituent containing the change has
+    # the same span and label in both trees, and the loss pushes the
+    # composed embeddings of the gold and corrupted versions apart:
+    #   weight * max(0, cos(gold, corrupted) - margin)
+    #
+    # The motivation: the parser gets nearly every training tree exactly
+    # right (7999/8000 on id_icon) but only reaches 89 F1 on dev, which
+    # looks like memorization.  On a small untrained model, the gold and
+    # corrupted versions of a constituent had cosines of about 0.75-0.85,
+    # so the representation barely records the attachment decision inside
+    # it.  An elementwise max over the children, as in MAX composition,
+    # loses a lot of structure.  Pushing the two apart forces the
+    # composition to encode the internal structure, rather than leaning
+    # on the transformer vectors of the words underneath.
+    #
+    # Everything outside the smallest constituent containing the change is
+    # the same in both trees, so the loss does not affect how the rest of
+    # the sentence is represented.  It also does not directly make the
+    # parser choose the correct transitions, which is still only done by
+    # the transition loss.  It is a regularizer on the representation,
+    # in the hope that a representation which tells the two apart makes
+    # the correct transitions easier to learn and to generalize.
+    #
+    # The margin keeps the loss from demanding orthogonal embeddings.
+    # Once the cosine is below the margin, there is no more loss.
+    #
+    # A different goal would be robustness after a mistake: if the parser
+    # has built the wrong attachment, its decisions on the rest of the
+    # sentence should stay the same.  That would pull together the
+    # representations for the next decision shared by both trees, such as
+    # the first transition after the flip which is identical in both
+    # sequences, while still pushing apart the flipped constituent.
+    # That is not implemented.
+    #
+    # Suggested sweep: weight first, at margin 0.5, then margin at the
+    # best weight, 5 seeds each.
+    #   weight: 0.1, 0.3, 1.0, 3.0
+    #   margin: 0.3, 0.5, 0.7
+    #   min_count: leave at 5
+    # The transition loss is a sum over every transition in the batch,
+    # hundreds early on and only a few once the model memorizes the
+    # training set.  The contrastive loss is a sum over the trees in the
+    # batch, each at most (1 - margin), so a weight of about 1 makes it
+    # small compared to the transition loss early in training and
+    # comparable to it late in training.
+    #
+    # What to watch in the "Contrastive loss for epoch" log lines:
+    #   - drops to about 0 within a few epochs: the pairs separate easily,
+    #     and the margin is too loose to do anything
+    #   - stays flat and high: the composition cannot separate them at
+    #     that weight
+    #   - dev F1 drops at higher weights while training accuracy is
+    #     unchanged: the contrastive loss is fighting the transition loss
+    parser.add_argument('--contrastive_weight', default=0.0, type=float, help='Weight of the contrastive loss between gold and corrupted constituents.  0 turns it off')
+    parser.add_argument('--contrastive_margin', default=0.5, type=float, help='Cosine similarity below which a corrupted constituent is not penalized')
+    parser.add_argument('--contrastive_min_count', default=5, type=int, help='How many times a binary node pattern must occur in the training trees to be used for corrupting trees')
+
     # turn off dropout for word_dropout, predict_dropout, and lstm_input_dropout
     # this mechanism doesn't actually turn off lstm_layer_dropout (yet)
     # but that is set to a default of 0 anyway
