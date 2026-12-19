@@ -301,7 +301,8 @@ def use_sentencepiece_model_type(tokenizer, model_state, model_name, local_files
 
     SentencePiece models are either Unigram or BPE models.  In
     transformers 5, tokenizer classes such as AlbertTokenizer build a
-    Unigram model from the SentencePiece model whichever kind it is.
+    Unigram model, regardless of which kind the SentencePiece model
+    says it is.
     With the scores of a BPE model, a Unigram model splits words into
     much smaller pieces than the SentencePiece model does, such as
     KBLab/albert-base-swedish-cased-alpha, which splits "Ett" into
