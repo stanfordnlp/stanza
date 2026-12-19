@@ -1,6 +1,8 @@
 import pytest
 
 from stanza.models.constituency import parse_transitions
+from stanza.models.constituency import transition_sequence
+from stanza.models.constituency import tree_reader
 from stanza.models.constituency.base_model import SimpleModel, UNARY_LIMIT
 from stanza.models.constituency.parse_transitions import TransitionScheme, Shift, CloseConstituent, OpenConstituent
 from stanza.tests import *
@@ -457,8 +459,9 @@ def test_sort():
 
     expected.append(parse_transitions.Shift())
     expected.append(parse_transitions.CloseConstituent())
-    expected.append(parse_transitions.CompoundUnary("NP"))
+    # sorted by repr, so CompoundUnary(('NP', 'VP')) comes before CompoundUnary(('NP',))
     expected.append(parse_transitions.CompoundUnary("NP", "VP"))
+    expected.append(parse_transitions.CompoundUnary("NP"))
     expected.append(parse_transitions.OpenConstituent("mox"))
     expected.append(parse_transitions.OpenConstituent("opal"))
     expected.append(parse_transitions.OpenConstituent("unban"))
@@ -484,3 +487,34 @@ def test_check_transitions():
     with pytest.raises(RuntimeError):
         other = {Shift(), CloseConstituent(), OpenConstituent("NP", "ZP")}
         parse_transitions.check_transitions(transitions, other, "test")
+
+REPR_TREEBANK = """
+(ROOT (S (S (VP (VB Seek))) (CC and) (S (NP (PRP ye)) (VP (MD shall) (VP (VB find)))) (. .)))
+(ROOT (NP (NP-TMP (NN today)) (PP (IN in) (NP (NNP Boston)))))
+"""
+
+@pytest.mark.parametrize("scheme", list(TransitionScheme))
+def test_from_repr(scheme):
+    """
+    Every transition of each scheme can be rebuilt from its repr, which is how models save them
+    """
+    trees = tree_reader.read_trees(REPR_TREEBANK)
+    sequences = transition_sequence.build_treebank(trees, scheme)
+    transitions = transition_sequence.all_transitions(sequences)
+    for transition in transitions:
+        rebuilt = parse_transitions.Transition.from_repr(repr(transition))
+        assert rebuilt == transition
+        assert type(rebuilt) is type(transition)
+        assert repr(rebuilt) == repr(transition)
+
+def test_repr_format():
+    """
+    The transitions with labels all write them as a tuple
+    """
+    assert repr(OpenConstituent("S", "VP")) == "OpenConstituent(('S', 'VP'))"
+    assert repr(parse_transitions.CompoundUnary("S", "VP")) == "CompoundUnary(('S', 'VP'))"
+    assert repr(parse_transitions.CompoundUnary("NP-TMP")) == "CompoundUnary(('NP-TMP',))"
+    assert repr(parse_transitions.Finalize("ROOT")) == "Finalize(('ROOT',))"
+
+    assert parse_transitions.Transition.from_repr("CompoundUnary(('S', 'VP'))") == parse_transitions.CompoundUnary("S", "VP")
+    assert parse_transitions.Transition.from_repr("Finalize(('ROOT',))") == parse_transitions.Finalize("ROOT")
