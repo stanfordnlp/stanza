@@ -300,7 +300,7 @@ def use_sentencepiece_model_type(tokenizer, model_name, local_files_only=False):
         tokenizer.add_tokens([AddedToken(piece, normalized=False, special=False) for piece in user_defined])
     logger.debug("Rebuilt the tokenizer for %s as a BPE model, as its SentencePiece model is a BPE model", model_name)
 
-def use_unk_token_id(tokenizer, model_name):
+def use_unk_token_id(tokenizer, model_name, local_files_only=False):
     """
     Make a tokenizer's Unigram model use the id of its unk_token for unknown pieces
 
@@ -311,6 +311,11 @@ def use_unk_token_id(tokenizer, model_name):
     words with unknown characters, such as "ED" and "CPU", get </s> in
     place of <unk>.  The tokenizer's unk_token_id is still correct, so
     the Unigram model is rebuilt with it.
+
+    A tokenizer built from a tokenizer.json keeps the unknown id written
+    there.  For example, almanach/camembert-base has the added token
+    <unk> at id 4, but its tokenizer.json sends unknown pieces to the id
+    its transformer was trained with.
 
     See https://github.com/huggingface/transformers/issues/50851
     """
@@ -325,6 +330,8 @@ def use_unk_token_id(tokenizer, model_name):
 
     vocab = [(piece, score) for piece, score in model_state["vocab"]]
     if tokenizer.unk_token_id >= len(vocab) or vocab[tokenizer.unk_token_id][0] != tokenizer.unk_token:
+        return
+    if read_tokenizer_json(model_name, local_files_only) is not None:
         return
     logger.debug("The tokenizer for %s uses id %s for unknown pieces rather than the id of %s, %d.  Rebuilding its Unigram model with id %d",
                  model_name, model_state.get("unk_id"), tokenizer.unk_token, tokenizer.unk_token_id, tokenizer.unk_token_id)
@@ -463,7 +470,7 @@ def load_tokenizer(model_name, tokenizer_kwargs=None, local_files_only=False):
         else:
             use_tokenizer_json_pipeline(bert_tokenizer, model_name, local_files_only)
             use_sentencepiece_model_type(bert_tokenizer, model_name, local_files_only)
-            use_unk_token_id(bert_tokenizer, model_name)
+            use_unk_token_id(bert_tokenizer, model_name, local_files_only)
             use_vocab_txt_lines(bert_tokenizer, model_name, local_files_only)
         # transformers 5 builds a tokenizer even when the model has no
         # vocabulary file for its tokenizer class, such as
