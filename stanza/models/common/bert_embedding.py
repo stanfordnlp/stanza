@@ -70,19 +70,36 @@ def update_max_length(model_name, tokenizer):
         tokenizer.model_max_length = 512
 
 
+def model_file_path(model_name, filename, local_files_only=False):
+    """
+    The path of a file of the model, downloading it if needed, or None if the model has no such file
+    """
+    from transformers.utils import cached_file
+
+    return cached_file(model_name, filename, local_files_only=local_files_only,
+                       _raise_exceptions_for_missing_entries=False,
+                       _raise_exceptions_for_connection_errors=False)
+
+def class_vocab_file_path(tokenizer, model_name, extension, local_files_only=False):
+    """
+    The path of the vocabulary file which the tokenizer's class reads, such as spiece.model or vocab.txt
+
+    Returns None if the class reads no vocabulary file with that
+    extension, or if the model has no such file
+    """
+    vocab_file = getattr(tokenizer, "vocab_files_names", {}).get("vocab_file")
+    if not vocab_file or not vocab_file.endswith(extension):
+        return None
+    return model_file_path(model_name, vocab_file, local_files_only)
+
 def tokenizer_json_path(model_name, local_files_only=False):
     """
     The path of the model's tokenizer.json, or None if it has none
 
-    This only finds the file, downloading it if needed, without parsing
-    it.  The tokenizer.json of a large vocabulary, such as XLM-R's, is
-    tens of megabytes of JSON.
+    This only finds the file, without parsing it.  The tokenizer.json
+    of a large vocabulary, such as XLM-R's, is tens of megabytes of JSON.
     """
-    from transformers.utils import cached_file
-
-    return cached_file(model_name, "tokenizer.json", local_files_only=local_files_only,
-                       _raise_exceptions_for_missing_entries=False,
-                       _raise_exceptions_for_connection_errors=False)
+    return model_file_path(model_name, "tokenizer.json", local_files_only)
 
 def read_tokenizer_json(model_name, local_files_only=False):
     """
@@ -246,17 +263,11 @@ def read_sentencepiece_model(tokenizer, model_name, local_files_only=False):
     """
     The SentencePiece model file a tokenizer class reads, as a ModelProto, or None if the model has none
     """
-    vocab_file = getattr(tokenizer, "vocab_files_names", {}).get("vocab_file")
-    if not vocab_file or not vocab_file.endswith(".model"):
-        return None
-    from transformers.convert_slow_tokenizer import import_protobuf
-    from transformers.utils import cached_file
-
-    path = cached_file(model_name, vocab_file, local_files_only=local_files_only,
-                       _raise_exceptions_for_missing_entries=False,
-                       _raise_exceptions_for_connection_errors=False)
+    path = class_vocab_file_path(tokenizer, model_name, ".model", local_files_only)
     if path is None:
         return None
+    from transformers.convert_slow_tokenizer import import_protobuf
+
     proto = import_protobuf().ModelProto()
     with open(path, "rb") as fin:
         proto.ParseFromString(fin.read())
@@ -366,14 +377,7 @@ def read_vocab_txt(tokenizer, model_name, local_files_only=False):
     have pieces which end in other whitespace, such as the no-break
     spaces in google/muril-base-cased
     """
-    vocab_file = getattr(tokenizer, "vocab_files_names", {}).get("vocab_file")
-    if not vocab_file or not vocab_file.endswith(".txt"):
-        return None
-    from transformers.utils import cached_file
-
-    path = cached_file(model_name, vocab_file, local_files_only=local_files_only,
-                       _raise_exceptions_for_missing_entries=False,
-                       _raise_exceptions_for_connection_errors=False)
+    path = class_vocab_file_path(tokenizer, model_name, ".txt", local_files_only)
     if path is None:
         return None
     vocab = {}
