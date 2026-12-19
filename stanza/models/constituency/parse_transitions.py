@@ -293,7 +293,7 @@ class CompoundUnary(Transition):
         return "Unary"
 
     def __repr__(self):
-        return "CompoundUnary(%s)" % ",".join(self.label)
+        return "CompoundUnary({})".format(self.label)
 
     def __eq__(self, other):
         if self is other:
@@ -509,7 +509,7 @@ class Finalize(Transition):
         return "Finalize"
 
     def __repr__(self):
-        return "Finalize(%s)" % ",".join(self.label)
+        return "Finalize({})".format(self.label)
 
     def __eq__(self, other):
         if self is other:
