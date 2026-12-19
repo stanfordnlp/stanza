@@ -135,6 +135,33 @@ def test_unk_id(tmp_path, tokenizer_class):
     assert 0 in ids
     assert ids == processor.encode(" ".join(words))
 
+def test_tokenizer_json_unk_id(tmp_path):
+    """
+    A Unigram tokenizer from a tokenizer.json keeps the unknown id written there
+
+    As in almanach/camembert-base, <unk> is at id 4, but the model in
+    tokenizer.json sends unknown pieces to id 3
+    """
+    from tokenizers import Tokenizer
+    from tokenizers.models import Unigram
+    from tokenizers.pre_tokenizers import Metaspace
+
+    vocab = [("<s>NOTUSED", 0.0), ("<pad>", 0.0), ("</s>NOTUSED", 0.0), ("<unk>NOTUSED", 0.0), ("<unk>", 0.0),
+             ("\u2581", -2.0), ("\u2581kib", -3.0), ("butz", -3.0), ("k", -5.0), ("i", -5.0), ("b", -5.0)]
+    backend = Tokenizer(Unigram(vocab, unk_id=3))
+    backend.pre_tokenizer = Metaspace()
+    model_dir = tmp_path / "unk_in_json"
+    model_dir.mkdir()
+    backend.save(str(model_dir / "tokenizer.json"))
+    with open(model_dir / "tokenizer_config.json", "w", encoding="utf-8") as fout:
+        json.dump({"tokenizer_class": "PreTrainedTokenizerFast", "unk_token": "<unk>", "pad_token": "<pad>"}, fout)
+
+    tokenizer = load_tokenizer(str(model_dir))
+    assert tokenizer.unk_token_id == 4
+    ids = tokenizer([["kibbutz", "XYZ"]], is_split_into_words=True, add_special_tokens=False)["input_ids"][0]
+    assert ids[-1] == 3
+    assert 4 not in ids
+
 def test_bpe_merges():
     """
     Merges are ranked by the score of the piece they build.  A piece
