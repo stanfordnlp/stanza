@@ -1,6 +1,6 @@
 import pytest
 
-from stanza.models.constituency.parse_tree import Tree
+from stanza.models.constituency.parse_tree import Tree, MissingNodeFlip, FlipEdits
 from stanza.models.constituency import tree_reader
 
 from stanza.tests import *
@@ -367,3 +367,158 @@ def test_reverse():
     assert len(trees) == 1
     reversed_tree = trees[0].reverse()
     assert str(reversed_tree) == "(ROOT (S (VP (S (VP (VP (NP (NNS antennae) (NP (POS 's) (NNP Jennifer))) (VB lick)) (TO to))) (VBP want)) (NP (PRP I))))"
+
+def read_single_tree(text):
+    trees = tree_reader.read_trees(text)
+    assert len(trees) == 1
+    return trees[0]
+
+def test_mark_spans():
+    tree = read_single_tree("(ROOT (S (NP (PRP I)) (VP (VBP want) (S (VP (TO to) (VP (VB lick) (NP (NP (NNP Jennifer) (POS 's)) (NNS antennae))))))))")
+    tree.mark_spans()
+
+    assert tree.start_index == 0
+    assert tree.end_index == 7
+    for idx, pt in enumerate(tree.yield_preterminals()):
+        assert pt.start_index == idx
+        assert pt.end_index == idx + 1
+    vp = tree.children[0].children[1]
+    assert vp.start_index == 1
+    assert vp.end_index == 7
+
+CORRECT_ATTACH = "(ROOT (S (NP (PRP I)) (VP (VBP want) (S (VP (TO to) (VP (VB eat) (NP (NP (NN spaghetti)) (PP (IN with) (NP (NNS meatballs))))))))))"
+WRONG_ATTACH   = "(ROOT (S (NP (PRP I)) (VP (VBP want) (S (VP (TO to) (VP (VB eat) (NP (NN spaghetti)) (PP (IN with) (NP (NNS meatballs)))))))))"
+
+def test_single_missing_node_errors():
+    correct_attach = read_single_tree(CORRECT_ATTACH)
+    wrong_attach = read_single_tree(WRONG_ATTACH)
+
+    errors = Tree.single_missing_node_errors(correct_attach, wrong_attach)
+    assert errors == [('VP', 'NP', 'NP', 'PP', True)]
+
+    errors = Tree.single_missing_node_errors(wrong_attach, correct_attach)
+    assert errors == [('VP', 'NP', 'NP', 'PP', False)]
+
+    assert Tree.single_missing_node_errors(correct_attach, correct_attach) == []
+
+def test_count_binary_nodes():
+    tree = read_single_tree(CORRECT_ATTACH)
+    counts = tree.count_binary_nodes()
+    assert counts[('VP', 'NP', 'NP', 'PP')] == 1
+    assert counts[('NP', 'PP', 'IN', 'NP')] == 1
+    assert counts[('S', 'VP', 'TO', 'VP')] == 1
+    assert counts[('ROOT', 'S', 'NP', 'VP')] == 1
+    # preterminals and unary nodes are not binary nodes
+    assert all(len(key) == 4 for key in counts)
+    assert sum(counts.values()) == 6
+
+    # counts accumulate across trees
+    tree.count_binary_nodes(counts)
+    assert counts[('VP', 'NP', 'NP', 'PP')] == 2
+
+COORD_TREE = "(ROOT (S (NP (PRP I)) (VP (VB eat) (NP (NN spaghetti)) (PP (IN with) (NP (NNS meatballs))) (PP (IN at) (NP (NN noon))))))"
+
+def test_flip_remove():
+    correct_attach = read_single_tree(CORRECT_ATTACH)
+    wrong_attach = read_single_tree(WRONG_ATTACH)
+    edits = [('VP', 'NP', 'NP', 'PP')]
+
+    flips = correct_attach.missing_node_flips(edits)
+    assert flips == [MissingNodeFlip((0, 1, 1, 0, 1), 1, True, edits[0])]
+    flipped = correct_attach.apply_missing_node_flip(flips[0])
+    assert flipped == wrong_attach
+    # the original is unchanged
+    assert correct_attach == read_single_tree(CORRECT_ATTACH)
+
+    # the parent of the flip is the same in both trees
+    assert flipped.follow_path(flips[0].path).label == 'VP'
+    assert len(flipped.follow_path(flips[0].path).children) == 3
+
+def test_flip_add():
+    wrong_attach = read_single_tree(WRONG_ATTACH)
+    correct_attach = read_single_tree(CORRECT_ATTACH)
+    edits = [('VP', 'NP', 'NP', 'PP')]
+
+    flips = wrong_attach.missing_node_flips(edits)
+    assert flips == [MissingNodeFlip((0, 1, 1, 0, 1), 1, False, edits[0])]
+    flipped = wrong_attach.apply_missing_node_flip(flips[0])
+    assert flipped == correct_attach
+
+def test_flip_add_needs_three_children():
+    """
+    Adding a node under a parent with two children would leave the parent unary
+    """
+    tree = read_single_tree("(ROOT (S (NP (PRP I)) (VP (VB eat))))")
+    assert tree.missing_node_flips([('S', 'X', 'NP', 'VP')]) == []
+
+def test_flip_remove_checks_parent():
+    """
+    A removal only applies if the parent label matches
+    """
+    correct_attach = read_single_tree(CORRECT_ATTACH)
+    assert correct_attach.missing_node_flips([('S', 'NP', 'NP', 'PP')]) == []
+    assert correct_attach.missing_node_flips([('S', 'NP', 'NP', 'PP', True)]) == []
+
+def test_flip_direction():
+    """
+    An edit with should_nest only flips in the direction of the error
+    """
+    correct_attach = read_single_tree(CORRECT_ATTACH)
+    wrong_attach = read_single_tree(WRONG_ATTACH)
+
+    # the model left out the NP, so the gold tree can have it removed...
+    missing = [('VP', 'NP', 'NP', 'PP', True)]
+    assert len(correct_attach.missing_node_flips(missing)) == 1
+    # ... but nothing can be added
+    assert wrong_attach.missing_node_flips(missing) == []
+
+    # the model added the NP, so the gold tree can have it added...
+    added = [('VP', 'NP', 'NP', 'PP', False)]
+    assert len(wrong_attach.missing_node_flips(added)) == 1
+    # ... but nothing can be removed
+    assert correct_attach.missing_node_flips(added) == []
+
+    # the output of single_missing_node_errors can be used directly
+    errors = Tree.single_missing_node_errors(correct_attach, wrong_attach)
+    flips = correct_attach.missing_node_flips(errors)
+    assert len(flips) == 1
+    assert correct_attach.apply_missing_node_flip(flips[0]) == wrong_attach
+
+def test_flip_multiple_sites():
+    """
+    Each flip changes exactly one place in the tree
+    """
+    tree = read_single_tree(COORD_TREE)
+    edits = [('VP', 'NP', 'NP', 'PP'), ('VP', 'PP', 'PP', 'PP')]
+    flips = tree.missing_node_flips(edits)
+    assert len(flips) == 2
+
+    expected = ["(ROOT (S (NP (PRP I)) (VP (VB eat) (NP (NP (NN spaghetti)) (PP (IN with) (NP (NNS meatballs)))) (PP (IN at) (NP (NN noon))))))",
+                "(ROOT (S (NP (PRP I)) (VP (VB eat) (NP (NN spaghetti)) (PP (PP (IN with) (NP (NNS meatballs))) (PP (IN at) (NP (NN noon)))))))"]
+    results = sorted(str(tree.apply_missing_node_flip(flip)) for flip in flips)
+    assert results == sorted(expected)
+
+    # flipping back and forth gets the original tree
+    for flip in flips:
+        flipped = tree.apply_missing_node_flip(flip)
+        back = [x for x in flipped.missing_node_flips(edits) if x.path == flip.path and x.remove != flip.remove]
+        assert len(back) == 1
+        assert flipped.apply_missing_node_flip(back[0]) == tree
+
+def test_apply_flip_mismatch():
+    tree = read_single_tree(COORD_TREE)
+    with pytest.raises(ValueError):
+        tree.apply_missing_node_flip(MissingNodeFlip((0, 1), 1, True, ('VP', 'NP', 'NP', 'PP')))
+    with pytest.raises(ValueError):
+        tree.apply_missing_node_flip(MissingNodeFlip((0,), 1, False, ('VP', 'NP', 'NP', 'PP')))
+
+def test_prepare_flip_edits():
+    tree = read_single_tree(COORD_TREE)
+    edits = [('VP', 'NP', 'NP', 'PP'), ('VP', 'PP', 'PP', 'PP', True), ('VP', 'NP', 'NP', 'PP')]
+    prepared = Tree.prepare_flip_edits(edits)
+    assert isinstance(prepared, FlipEdits)
+    assert prepared.removals == {('VP', 'NP', 'NP', 'PP'), ('VP', 'PP', 'PP', 'PP')}
+    # the duplicate edit is only added once
+    assert prepared.additions == {('VP', 'NP', 'PP'): [('VP', 'NP', 'NP', 'PP')]}
+    assert tree.missing_node_flips(prepared) == tree.missing_node_flips(edits)
+    assert len(tree.missing_node_flips(prepared)) == 1

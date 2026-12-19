@@ -2,7 +2,7 @@
 Tree datastructure
 """
 
-from collections import deque, Counter
+from collections import deque, namedtuple, Counter
 import copy
 from enum import Enum
 from io import StringIO
@@ -29,6 +29,30 @@ CONSTITUENT_SPLIT = re.compile("[-=#*]")
 # The documentation claims there might be *O*, although those don't
 # seem to exist in practice
 WORDS_TO_PRUNE = ('*E*', '*T*', '*O*')
+
+# A single node which can be removed from or added to a tree
+#
+# Flips are used to make corrupted versions of a tree which are wrong
+# in exactly one place, in the way a parser is often wrong.  For
+# example, flipping the NP in
+#   (VP (VB eat) (NP (NP spaghetti) (PP with meatballs)))
+# gives the wrong PP attachment
+#   (VP (VB eat) (NP spaghetti) (PP with meatballs))
+# and flipping that tree back adds the NP again.
+# See Tree.missing_node_flips and Tree.apply_missing_node_flip
+#
+#   path: child indices from the root to the parent of the change
+#   child_idx: for a removal, the index of the node to remove
+#              for an addition, the index of the left of the two
+#              children which go under the new node
+#   remove: True to remove a node, False to add one
+#   edit: the (parent, binary, left, right) labels which allowed this flip
+MissingNodeFlip = namedtuple('MissingNodeFlip', ['path', 'child_idx', 'remove', 'edit'])
+
+# The edits for missing_node_flips, arranged for lookups
+#   removals: set of (parent, binary, left, right) which may be removed
+#   additions: map from (parent, left, right) to the edits which may be added
+FlipEdits = namedtuple('FlipEdits', ['removals', 'additions'])
 
 class TreePrintMethod(Enum):
     """
@@ -602,3 +626,261 @@ class Tree(StanzaObject):
             for tree in trees:
                 fout.write(fmt.format(tree))
                 fout.write("\n")
+
+    def mark_spans(self):
+        """
+        Mark each node with start_index and end_index, the span of words it covers
+
+        end_index is exclusive, so a preterminal covering the first
+        word has start_index 0 and end_index 1
+        """
+        self._mark_spans(0)
+
+    def _mark_spans(self, start_index):
+        self.start_index = start_index
+
+        if len(self.children) == 0:
+            self.end_index = start_index + 1
+            return
+
+        for child in self.children:
+            child._mark_spans(start_index)
+            start_index = child.end_index
+
+        self.end_index = start_index
+
+    @staticmethod
+    def single_missing_node_errors(original, predicted):
+        """
+        Given the correct tree and the predicted tree, returns a list of single node missing / added errors.
+
+        The return format will be:
+          (outer label, missing/added label, left child label, right child label, T/F whether the node is supposed to be there)
+        These tuples can be passed directly to missing_node_flips
+
+        Operates by recursively going through both trees at the same time.
+          If the span lengths of a pair of nodes are the same, it recurses on that pair of nodes.
+          Otherwise, if two consecutive spans from one tree add up to one span of the other tree, this is a candidate.
+          This candidate is accepted if the other tree's larger span is a node with exactly two children,
+            matching the labels of the original tree's children, with the spans the same as well.
+          Note that this does not guarantee the internal structure of those spans is the same.
+        """
+        original.mark_spans()
+        predicted.mark_spans()
+
+        def check_missing_error(separate_tree, combined_tree, separate_idx, combined_idx, should_nest):
+            if separate_tree.label != combined_tree.label:
+                return None
+            combined_child = combined_tree.children[combined_idx]
+            if len(combined_child.children) != 2:
+                return None
+            left = separate_tree.children[separate_idx]
+            right = separate_tree.children[separate_idx+1]
+            if (left.start_index == combined_child.children[0].start_index and
+                left.end_index == combined_child.children[0].end_index and
+                left.label == combined_child.children[0].label and
+                right.start_index == combined_child.children[1].start_index and
+                right.end_index == combined_child.children[1].end_index and
+                right.label == combined_child.children[1].label):
+                return (combined_tree.label, combined_child.label, left.label, right.label, should_nest)
+            return None
+
+        errors = []
+        def missing_node_helper(original, predicted):
+            if original.is_preterminal() or predicted.is_preterminal():
+                return
+
+            orig_idx = 0
+            pred_idx = 0
+            while orig_idx < len(original.children) and pred_idx < len(predicted.children):
+                orig_child = original.children[orig_idx]
+                pred_child = predicted.children[pred_idx]
+                if orig_child.start_index < pred_child.start_index:
+                    orig_idx += 1
+                    continue
+                if orig_child.start_index > pred_child.start_index:
+                    pred_idx += 1
+                    continue
+                # the start indices are the same
+                # if the end indices are also the same, can recurse
+                if orig_child.end_index == pred_child.end_index:
+                    missing_node_helper(orig_child, pred_child)
+                    orig_idx += 1
+                    pred_idx += 1
+                    continue
+                # otherwise, one of the end indices is lower.
+                # there could potentially be an attachment error in that case
+                attachment = None
+                if orig_child.end_index < pred_child.end_index:
+                    # the predicted tree has a node which the original does not
+                    if orig_idx + 1 < len(original.children) and original.children[orig_idx+1].end_index == pred_child.end_index:
+                        attachment = check_missing_error(original, predicted, orig_idx, pred_idx, False)
+                else:
+                    # the original tree has a node which the predicted tree does not
+                    if pred_idx + 1 < len(predicted.children) and predicted.children[pred_idx+1].end_index == orig_child.end_index:
+                        attachment = check_missing_error(predicted, original, pred_idx, orig_idx, True)
+                orig_idx += 1
+                pred_idx += 1
+                if attachment:
+                    errors.append(attachment)
+
+        missing_node_helper(original, predicted)
+        return errors
+
+    def count_binary_nodes(self, counts=None):
+        """
+        Count the (parent, binary, left, right) labels of each node with exactly two children
+
+        Preterminals are not counted as binary nodes, but they can be
+        the left or right child.  The root is not counted, as it has no parent.
+
+        The keys of the result can be used as the edits for missing_node_flips
+        """
+        if counts is None:
+            counts = Counter()
+        if self.is_leaf() or self.is_preterminal():
+            return counts
+        for child in self.children:
+            if len(child.children) == 2 and not child.is_preterminal():
+                counts[(self.label, child.label, child.children[0].label, child.children[1].label)] += 1
+            child.count_binary_nodes(counts)
+        return counts
+
+    @staticmethod
+    def prepare_flip_edits(edits):
+        """
+        Arrange the edits for missing_node_flips
+
+        Calling this once is faster than passing the same list of
+        edits to missing_node_flips for each tree of a treebank.
+        See missing_node_flips for the format of the edits.
+        """
+        removals = set()
+        additions = {}
+        for edit in edits:
+            key = tuple(edit[:4])
+            if len(edit) == 4 or edit[4]:
+                removals.add(key)
+            if (len(edit) == 4 or not edit[4]) and key not in additions.get((key[0], key[2], key[3]), ()):
+                additions.setdefault((key[0], key[2], key[3]), []).append(key)
+        return FlipEdits(removals, additions)
+
+    def missing_node_flips(self, edits):
+        """
+        Return a list of MissingNodeFlip, each a place where one node could be removed or added
+
+        The purpose is to find all the ways to make a tree which is
+        wrong in exactly one place, such as a different PP attachment,
+        for use as a negative example in training.  Not every node can
+        be removed or added, though, or most of the corrupted trees
+        would look nothing like an error a parser would make.  The
+        edits list the kinds of changes which are allowed, as label
+        patterns.  For example, the edit
+          (VP, NP, NP, PP)
+        allows removing an NP with exactly two children, an NP and a
+        PP, from under a VP:
+          (VP (VB eat) (NP (NP spaghetti) (PP with meatballs)))
+          -> (VP (VB eat) (NP spaghetti) (PP with meatballs))
+        It also allows the reverse, adding an NP over an adjacent NP
+        and PP under a VP.  The edits might come from count_binary_nodes
+        on a treebank, which allows the binary nodes the treebank
+        actually has, or from single_missing_node_errors, which allows
+        the errors a parser actually made.
+
+        This only finds the places where the edits apply.  The tree
+        itself is not changed.  Pass one of the results to
+        apply_missing_node_flip to make the corrupted tree.
+
+        Edits should be of the form
+          (parent, binary, left, right)
+        which allows both removing and adding the binary node, or
+          (parent, binary, left, right, should_nest)
+        as returned by single_missing_node_errors(gold, predicted),
+        in which case a flip of this tree reproduces the error:
+        should_nest == True means the node was missing, so only
+        removing it is allowed, and should_nest == False means the
+        node was added, so only adding it is allowed.
+        The edits can also be the result of prepare_flip_edits.
+
+        A removal flip is a child with exactly two children, matching
+        binary, left, and right, under a node with label parent.
+
+        An addition flip is two adjacent children labeled left and
+        right under a node labeled parent.  Additions are only allowed
+        if the parent has at least three children, so that the parent
+        still has at least two children after the flip.
+
+        As the flip happens under the parent, the parent covers the
+        same span with the same label in both trees, so it is the
+        smallest constituent which contains the change.
+        """
+        if not isinstance(edits, FlipEdits):
+            edits = Tree.prepare_flip_edits(edits)
+        removals, additions = edits
+
+        flips = []
+        def helper(node, path):
+            if node.is_leaf() or node.is_preterminal():
+                return
+            for child_idx, child in enumerate(node.children):
+                if len(child.children) == 2 and not child.is_preterminal():
+                    key = (node.label, child.label, child.children[0].label, child.children[1].label)
+                    if key in removals:
+                        flips.append(MissingNodeFlip(path, child_idx, True, key))
+            if len(node.children) >= 3:
+                for child_idx in range(len(node.children) - 1):
+                    key = (node.label, node.children[child_idx].label, node.children[child_idx+1].label)
+                    for edit in additions.get(key, ()):
+                        flips.append(MissingNodeFlip(path, child_idx, False, edit))
+            for child_idx, child in enumerate(node.children):
+                helper(child, path + (child_idx,))
+
+        helper(self, ())
+        return flips
+
+    def follow_path(self, path):
+        """
+        Return the node reached by following the child indices in path
+        """
+        node = self
+        for child_idx in path:
+            node = node.children[child_idx]
+        return node
+
+    def apply_missing_node_flip(self, flip):
+        """
+        Return a new tree with the given MissingNodeFlip applied
+
+        The original tree is not changed.  Nodes are not shared between the two trees.
+        """
+        def copy_tree(node):
+            if node.is_leaf():
+                return Tree(node.label)
+            return Tree(node.label, [copy_tree(child) for child in node.children])
+
+        def helper(node, depth):
+            if depth < len(flip.path):
+                child_idx = flip.path[depth]
+                children = [copy_tree(child) if idx != child_idx else helper(child, depth+1)
+                            for idx, child in enumerate(node.children)]
+                return Tree(node.label, children)
+
+            parent_label, binary_label, left_label, right_label = flip.edit
+            if node.label != parent_label:
+                raise ValueError("Flip expected parent %s but found %s" % (parent_label, node.label))
+            children = [copy_tree(child) for child in node.children]
+            if flip.remove:
+                removed = children[flip.child_idx]
+                if (removed.label != binary_label or len(removed.children) != 2 or
+                    removed.children[0].label != left_label or removed.children[1].label != right_label):
+                    raise ValueError("Flip expected to remove (%s %s %s) but found %s" % (binary_label, left_label, right_label, removed))
+                children = children[:flip.child_idx] + list(removed.children) + children[flip.child_idx+1:]
+            else:
+                left = children[flip.child_idx]
+                right = children[flip.child_idx+1]
+                if left.label != left_label or right.label != right_label:
+                    raise ValueError("Flip expected to add %s over %s %s but found %s %s" % (binary_label, left_label, right_label, left.label, right.label))
+                children = children[:flip.child_idx] + [Tree(binary_label, [left, right])] + children[flip.child_idx+2:]
+            return Tree(node.label, children)
+
+        return helper(self, 0)
