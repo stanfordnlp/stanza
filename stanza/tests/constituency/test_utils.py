@@ -3,6 +3,7 @@ import pytest
 from stanza import Pipeline
 from stanza.models.constituency import tree_reader
 from stanza.models.constituency import utils
+from stanza.models.constituency.parse_transitions import TransitionScheme
 
 from stanza.tests import *
 
@@ -66,3 +67,19 @@ def test_replace_tags():
         new_tags = ["A", "B", "C", "D"]
         new_tree = trees[0].replace_tags(new_tags)
 
+
+UNARY_TREEBANK = """
+(ROOT (S (S (VP (VB Seek))) (CC and) (S (NP (PRP ye)) (VP (MD shall) (VP (VB find)))) (. .)))
+"""
+
+def test_open_nodes_unary():
+    """
+    The UNARY schemes need the CompoundUnary label chains as well as the single labels
+    """
+    trees = tree_reader.read_trees(UNARY_TREEBANK)
+    single = [('NP',), ('ROOT',), ('S',), ('VP',)]
+    assert utils.get_open_nodes(trees, TransitionScheme.IN_ORDER) == single
+    assert utils.get_open_nodes(trees, TransitionScheme.TOP_DOWN) == single
+    # (NP (PRP ye)) and (VP (VB find)) are unary over a single word, so they are CompoundUnary(NP) and CompoundUnary(VP)
+    assert utils.get_open_nodes(trees, TransitionScheme.IN_ORDER_UNARY) == sorted(single + [('S', 'VP')])
+    assert utils.get_open_nodes(trees, TransitionScheme.TOP_DOWN_UNARY) == sorted(single + [('S', 'VP')])

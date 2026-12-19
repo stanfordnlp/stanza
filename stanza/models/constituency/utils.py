@@ -12,8 +12,9 @@ from stanza.models.common.doc import TEXT, Document
 from stanza.models.common.utils import get_optimizer
 from stanza.models.common.warmup_plateau_scheduler import WarmupThenPlateauScheduler
 from stanza.models.constituency.base_model import SimpleModel
-from stanza.models.constituency.parse_transitions import TransitionScheme
+from stanza.models.constituency.parse_transitions import CompoundUnary, TransitionScheme
 from stanza.models.constituency.parse_tree import Tree
+from stanza.models.constituency.transition_sequence import build_treebank
 from stanza.utils.get_tqdm import get_tqdm
 
 DEFAULT_LEARNING_RATES = { "adamw": 0.0002, "adadelta": 1.0, "sgd": 0.001, "adabelief": 0.00005, "madgrad": 0.0000007 , "mirror_madgrad": 0.00005 }
@@ -215,6 +216,30 @@ def get_open_nodes(trees, transition_scheme):
         return Tree.get_compound_constituents(trees)
     elif transition_scheme is TransitionScheme.IN_ORDER_COMPOUND:
         return Tree.get_compound_constituents(trees, separate_root=True)
+    elif transition_scheme in (TransitionScheme.TOP_DOWN_UNARY, TransitionScheme.IN_ORDER_UNARY):
+        # each CompoundUnary builds its entire chain of labels in one
+        # step, so compositions which embed the label need the chain
+        # as well as the single labels used by OpenConstituent
+        #
+        # WARNING: each chain, such as (S, VP), gets its own label
+        # entry, separate from the entries for S and VP.  That means
+        # its own row of the label embedding (BILSTM, BILSTM_MAX, ATTN,
+        # TREE_LSTM, TREE_LSTM_CX), or its own matrix (UNTIED_MAX) or
+        # key (KEY).  Longer chains are rare in most treebanks, so those
+        # entries will be very sparsely trained, and those compositions
+        # will most likely learn nothing useful for them.  This only
+        # keeps those compositions from crashing in the UNARY schemes.
+        # Training a model which uses both compound unaries and one of
+        # those compositions needs different experiments, such as
+        # building a chain one label at a time with the single label
+        # entries.  MAX, BIGRAM, and UNTIED_KEY do not use the label,
+        # so they are not affected.
+        open_nodes = set((x,) for x in Tree.get_unique_constituent_labels(trees))
+        for sequence in build_treebank(trees, transition_scheme):
+            for transition in sequence:
+                if isinstance(transition, CompoundUnary):
+                    open_nodes.add(transition.label)
+        return sorted(open_nodes)
     else:
         return [(x,) for x in Tree.get_unique_constituent_labels(trees)]
 

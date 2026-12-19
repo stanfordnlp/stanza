@@ -248,6 +248,29 @@ def test_forward_constituency_composition(pretrain_file):
     model = build_model(pretrain_file, '--constituency_composition', 'attn')
     run_forward_checks(model, num_states=2)
 
+@pytest.mark.parametrize("scheme", ["TOP_DOWN_UNARY", "IN_ORDER_UNARY"])
+@pytest.mark.parametrize("composition", ["bilstm", "bilstm_max", "untied_max", "key", "untied_key", "attn", "bigram", "tree_lstm", "tree_lstm_cx"])
+def test_unary_scheme_compositions(pretrain_file, scheme, composition):
+    """
+    The CompoundUnary transitions work with compositions which embed the label
+    """
+    from stanza.models.constituency import transition_sequence
+    from stanza.models.constituency import tree_reader
+    from stanza.tests.constituency.test_trainer import TREEBANK
+
+    model = build_model(pretrain_file, '--transition_scheme', scheme, '--constituency_composition', composition)
+    model.eval()
+    trees = tree_reader.read_trees(TREEBANK)
+    sequences = [transition_sequence.build_sequence(tree, model.transition_scheme) for tree in trees]
+    states = model.initial_state_from_gold_trees(trees, sequences)
+    with torch.no_grad():
+        while any(state.num_transitions < len(state.gold_sequence) for state in states):
+            finished = [state for state in states if state.num_transitions == len(state.gold_sequence)]
+            unfinished = [state for state in states if state.num_transitions < len(state.gold_sequence)]
+            states = finished + model.bulk_apply(unfinished, [state.gold_sequence[state.num_transitions] for state in unfinished])
+    built = sorted(str(state.get_tree(model)) for state in states)
+    assert built == sorted(str(tree) for tree in trees)
+
 def test_forward_key_position(pretrain_file):
     """
     Test KEY and UNTIED_KEY either with or without reduce_position
