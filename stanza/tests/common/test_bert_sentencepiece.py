@@ -34,19 +34,24 @@ def make_sentences(num_sentences, seed):
         sentences.append(" ".join(words) + " .")
     return sentences
 
-def write_albert_model(path, model_type, user_defined_symbols=()):
+def train_sentencepiece(path, **trainer_args):
     """
-    Train a SentencePiece model of the given type and write it as an ALBERT model which keeps case and accents
+    Train a SentencePiece model on the made up corpus, saved as path/spiece.model
     """
     path.mkdir()
     corpus = path / "corpus.txt"
     with open(corpus, "w", encoding="utf-8") as fout:
         fout.write("\n".join(make_sentences(2000, 1)))
     spm.SentencePieceTrainer.train(input=str(corpus), model_prefix=str(path / "spiece"), vocab_size=300,
-                                   model_type=model_type, minloglevel=2, character_coverage=1.0,
-                                   pad_id=0, unk_id=1, bos_id=-1, eos_id=-1,
-                                   control_symbols=["[CLS]", "[SEP]", "[MASK]"],
-                                   user_defined_symbols=list(user_defined_symbols))
+                                   minloglevel=2, character_coverage=1.0, **trainer_args)
+
+def write_albert_model(path, model_type, user_defined_symbols=()):
+    """
+    Train a SentencePiece model of the given type and write it as an ALBERT model which keeps case and accents
+    """
+    train_sentencepiece(path, model_type=model_type, pad_id=0, unk_id=1, bos_id=-1, eos_id=-1,
+                        control_symbols=["[CLS]", "[SEP]", "[MASK]"],
+                        user_defined_symbols=list(user_defined_symbols))
     with open(path / "config.json", "w", encoding="utf-8") as fout:
         json.dump({"model_type": "albert", "architectures": ["AlbertModel"]}, fout)
     with open(path / "tokenizer_config.json", "w", encoding="utf-8") as fout:
@@ -63,7 +68,7 @@ def check_matches_sentencepiece(model_dir):
     return tokenizer
 
 def model_type(tokenizer):
-    return json.loads(tokenizer.backend_tokenizer.to_str())["model"]["type"]
+    return json.loads(tokenizer.backend_tokenizer.model.__getstate__())["type"]
 
 def test_bpe_model(tmp_path):
     """
@@ -103,13 +108,7 @@ def write_unk_first_model(path, tokenizer_class):
     """
     Train a SentencePiece Unigram model with <unk> at id 0, as in the rinna models, and write it for tokenizer_class
     """
-    path.mkdir()
-    corpus = path / "corpus.txt"
-    with open(corpus, "w", encoding="utf-8") as fout:
-        fout.write("\n".join(make_sentences(2000, 1)))
-    spm.SentencePieceTrainer.train(input=str(corpus), model_prefix=str(path / "spiece"), vocab_size=300,
-                                   model_type="unigram", minloglevel=2, character_coverage=1.0,
-                                   unk_id=0, pad_id=1, bos_id=2, eos_id=3)
+    train_sentencepiece(path, model_type="unigram", unk_id=0, pad_id=1, bos_id=2, eos_id=3)
     # each class looks for its SentencePiece model by its own file name
     vocab_file = getattr(transformers, tokenizer_class).vocab_files_names["vocab_file"]
     if vocab_file != "spiece.model":
