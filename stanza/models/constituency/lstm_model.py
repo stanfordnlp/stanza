@@ -64,6 +64,11 @@ WordNode = namedtuple("WordNode", ['value', 'hx'])
 # tree_hx and tree_cx are the states of the lstm going up the constituents in the case of the tree_lstm combination method
 Constituent = namedtuple("Constituent", ['value', 'tree_hx', 'tree_cx'])
 
+# build_constituents reads the Constituent of each child from its value,
+# as the children on the constituent stack keep more information
+# compose_subtrees only has the Constituent
+ComposedChild = namedtuple("ComposedChild", ['value'])
+
 # The sentence boundary vectors are marginally useful at best.
 # However, they make it much easier to use non-bert layers as input to
 # attention layers, as the attention layers work better when they have
@@ -986,7 +991,12 @@ class LSTMModel(BaseModel, nn.Module):
         return word_node.value
 
     def transform_word_to_constituent(self, state):
-        word_node = state.get_word(state.word_position)
+        return self.word_node_to_constituent(state.get_word(state.word_position))
+
+    def word_node_to_constituent(self, word_node):
+        """
+        Turn a WordNode from the word queue into a Constituent
+        """
         word = word_node.value
         if self.constituency_composition == ConstituencyComposition.TREE_LSTM:
             return Constituent(word, word_node.hx.view(self.num_tree_lstm_layers, self.hidden_size), self.word_zeros.view(self.num_tree_lstm_layers, self.hidden_size))
@@ -1205,6 +1215,105 @@ class LSTMModel(BaseModel, nn.Module):
                     children = node
             constituents.append(Constituent(node, lstm_hx[:, idx], lstm_cx[:, idx] if lstm_cx is not None else None))
         return constituents
+
+    def compose_subtrees(self, word_queues, subtrees, word_offsets):
+        """
+        Build the Constituent for each subtree without running the transition system
+
+        The steps are the same as when the transition sequence of the
+        tree is applied: words become constituents with
+        word_node_to_constituent, and each node is built from its
+        children with build_constituents, using the same grouping of
+        unary chains into one step as the transition scheme.  So, with
+        the dropout turned off, the result for an entire tree is the
+        constituent the parser builds when following the tree's gold
+        sequence.  When training, dropout is applied as usual.
+
+        word_queues: the word queue of each sentence, as made by initial_word_queues
+        subtrees: a tree or part of a tree for each sentence.
+          if the model is reversed, these need to be reversed as well
+        word_offsets: the position in the sentence of the first word of each subtree
+
+        Returns the Constituent of the top of each subtree.  The steps
+        of all the subtrees are batched together, one call to
+        build_constituents for each height of the subtrees.
+        """
+        compound = self.transition_scheme in (TransitionScheme.IN_ORDER_COMPOUND, TransitionScheme.TOP_DOWN_COMPOUND)
+        separate_unary = self.transition_scheme in (TransitionScheme.IN_ORDER_UNARY, TransitionScheme.TOP_DOWN_UNARY)
+        # in these schemes, the root is added with a Finalize transition
+        finalize = self.transition_scheme in (TransitionScheme.IN_ORDER_COMPOUND, TransitionScheme.IN_ORDER_UNARY)
+
+        # each item is ("word", index into words) or ("step", index into steps)
+        words = []
+        # each step is (labels, children, height), with children a list of items
+        steps = []
+
+        def add_step(labels, children):
+            height = 1 + max(steps[idx][2] if kind == "step" else 0 for kind, idx in children)
+            steps.append((tuple(labels), children, height))
+            return ("step", len(steps) - 1)
+
+        def build(node, word_queue, position):
+            """
+            Returns the item for node and the position of the next word
+            """
+            if node.is_preterminal():
+                # +1 for the sentinel at the start of the queue
+                words.append(word_queue[position + 1])
+                return ("word", len(words) - 1), position + 1
+
+            if finalize and node.label in self.root_labels:
+                child, position = build(node.children[0], word_queue, position)
+                return add_step([node.label], [child]), position
+
+            if not compound and not separate_unary:
+                children = []
+                for child in node.children:
+                    child, position = build(child, word_queue, position)
+                    children.append(child)
+                return add_step([node.label], children), position
+
+            labels = []
+            while len(node.children) == 1 and not node.is_preterminal():
+                labels.append(node.label)
+                node = node.children[0]
+            if node.is_preterminal():
+                # a unary chain over a single word is one step in all of these schemes
+                child, position = build(node, word_queue, position)
+                return add_step(labels, [child]), position
+
+            children = []
+            for child in node.children:
+                child, position = build(child, word_queue, position)
+                children.append(child)
+            if compound:
+                return add_step(labels + [node.label], children), position
+            item = add_step([node.label], children)
+            if labels:
+                item = add_step(labels, [item])
+            return item, position
+
+        tops = []
+        for word_queue, subtree, offset in zip(word_queues, subtrees, word_offsets):
+            item, _ = build(subtree, word_queue, offset)
+            tops.append(item)
+
+        word_constituents = [self.word_node_to_constituent(word_node) for word_node in words]
+        step_constituents = [None] * len(steps)
+        def get_constituent(item):
+            kind, idx = item
+            return word_constituents[idx] if kind == "word" else step_constituents[idx]
+
+        max_height = max((step[2] for step in steps), default=0)
+        for height in range(1, max_height + 1):
+            step_indices = [idx for idx, step in enumerate(steps) if step[2] == height]
+            labels = [steps[idx][0] for idx in step_indices]
+            children_lists = [[ComposedChild(get_constituent(child)) for child in steps[idx][1]] for idx in step_indices]
+            new_constituents = self.build_constituents(labels, children_lists)
+            for idx, constituent in zip(step_indices, new_constituents):
+                step_constituents[idx] = constituent
+
+        return [get_constituent(item) for item in tops]
 
     def push_constituents(self, constituent_stacks, constituents):
         # Another possibility here would be to use output[0, i, :]

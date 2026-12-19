@@ -7,11 +7,13 @@ import torch.nn as nn
 from stanza.models.common import pretrain
 from stanza.models.common.maxout_linear import MaxoutLinear
 from stanza.models.common.utils import set_random_seed
+from stanza.models.constituency import lstm_model
 from stanza.models.constituency import parse_transitions
+from stanza.models.constituency import tree_reader
 from stanza.tests import *
 from stanza.tests.constituency import test_parse_transitions
 from stanza.models.constituency.trainer import Trainer
-from stanza.tests.constituency.test_trainer import build_trainer
+from stanza.tests.constituency.test_trainer import build_trainer, TREEBANK
 
 pytestmark = [pytest.mark.pipeline, pytest.mark.travis]
 
@@ -887,3 +889,72 @@ def test_forward_word_position_dropout(pretrain_file, boundaries):
     run_forward_checks(model, num_states=3)
     model.eval()
     run_forward_checks(model, num_states=3)
+
+def gold_constituents(model, trees):
+    """
+    Follow the gold sequence of each tree and return the final Constituent and the word queue
+    """
+    from stanza.models.constituency import transition_sequence
+    if model.reverse_sentence:
+        sequences = [transition_sequence.build_sequence(tree.reverse(), model.transition_scheme) for tree in trees]
+    else:
+        sequences = [transition_sequence.build_sequence(tree, model.transition_scheme) for tree in trees]
+    states = model.initial_state_from_gold_trees(trees, sequences)
+    word_queues = [state.word_queue for state in states]
+    while not all(state.num_transitions == len(state.gold_sequence) for state in states):
+        unfinished = [state for state in states if state.num_transitions < len(state.gold_sequence)]
+        finished = [state for state in states if state.num_transitions == len(state.gold_sequence)]
+        updated = model.bulk_apply(unfinished, [state.gold_sequence[state.num_transitions] for state in unfinished])
+        # keep the original order
+        by_id = {id(old): new for old, new in zip(unfinished, updated)}
+        states = [by_id.get(id(state), state) for state in states]
+    return [state.constituents.value.value for state in states], word_queues
+
+@pytest.mark.parametrize("scheme", ["IN_ORDER", "IN_ORDER_COMPOUND", "IN_ORDER_UNARY", "TOP_DOWN", "TOP_DOWN_COMPOUND", "TOP_DOWN_UNARY"])
+@pytest.mark.parametrize("composition", ["MAX", "BILSTM", "TREE_LSTM"])
+def test_compose_subtrees(pretrain_file, scheme, composition):
+    """
+    Composing an entire tree outside the transition system gets the same constituent as the gold sequence
+    """
+    model = build_model(pretrain_file, '--transition_scheme', scheme, '--constituency_composition', composition)
+    model.eval()
+    trees = tree_reader.read_trees(TREEBANK)
+    with torch.no_grad():
+        expected, word_queues = gold_constituents(model, trees)
+        composed = model.compose_subtrees(word_queues, trees, [0] * len(trees))
+    assert len(composed) == len(trees)
+    for tree, exp, comp in zip(trees, expected, composed):
+        assert comp.value == tree
+        assert torch.allclose(exp.tree_hx, comp.tree_hx, atol=1e-6)
+
+def test_compose_subtrees_reversed(pretrain_file):
+    model = build_model(pretrain_file, '--reversed')
+    model.eval()
+    trees = tree_reader.read_trees(TREEBANK)
+    with torch.no_grad():
+        expected, word_queues = gold_constituents(model, trees)
+        composed = model.compose_subtrees(word_queues, [tree.reverse() for tree in trees], [0] * len(trees))
+    for exp, comp in zip(expected, composed):
+        assert torch.allclose(exp.tree_hx, comp.tree_hx, atol=1e-6)
+
+def test_compose_subtrees_offset(pretrain_file):
+    """
+    A subtree in the middle of a sentence uses the word vectors at its own position
+    """
+    model = build_model(pretrain_file)
+    model.eval()
+    trees = tree_reader.read_trees(TREEBANK)
+    # (ROOT (S (NP (PRP I)) (VP (ADVP (RB really)) (VBP hate) (NP (DT the) (NNP @MBTA)))))
+    tree = trees[2]
+    vp = tree.children[0].children[1]
+    np = vp.children[2]
+    with torch.no_grad():
+        word_queues = model.initial_word_queues([list(tree.yield_preterminals())])
+        composed = model.compose_subtrees(word_queues * 3, [tree, vp, np], [0, 1, 3])
+        # the NP built by itself matches the NP built inside the VP
+        np_alone = model.build_constituents([('NP',)], [[lstm_model.ComposedChild(model.word_node_to_constituent(word_queues[0][4])),
+                                                         lstm_model.ComposedChild(model.word_node_to_constituent(word_queues[0][5]))]])
+    assert composed[1].value == vp
+    assert composed[2].value == np
+    assert torch.allclose(composed[2].tree_hx, np_alone[0].tree_hx, atol=1e-6)
+    assert not torch.allclose(composed[1].tree_hx, composed[2].tree_hx)
