@@ -318,6 +318,8 @@ def use_sentencepiece_model_type(tokenizer, model_state, model_name, local_files
 
     model_state is the JSON state of the tokenizer's Unigram model.
     Returns True if the model was rebuilt as BPE.
+
+    See https://github.com/huggingface/transformers/issues/52182
     """
     proto = read_sentencepiece_model(tokenizer, model_name, local_files_only)
     # model_type 2 is BPE in the SentencePiece model proto
@@ -401,6 +403,8 @@ def use_vocab_txt_lines(tokenizer, model_state, model_name, local_files_only=Fal
     its own id.
 
     model_state is the JSON state of the tokenizer's WordPiece model.
+
+    See https://github.com/huggingface/transformers/issues/52187
     """
     vocab = read_vocab_txt(tokenizer, model_name, local_files_only)
     if vocab is None or vocab == model_state.get("vocab"):
