@@ -1071,7 +1071,6 @@ TRANSFORMER_NICKNAMES = {
     "lgessler/microbert-ancient-greek-m": "grc-microbert-m",
     "lgessler/microbert-ancient-greek-mx": "grc-microbert-mx",
     "lgessler/microbert-ancient-greek-mxp": "grc-microbert-mxp",
-    "altsoph/bert-base-ancientgreek-uncased": "grc-altsoph",
 
     # he
     "HeNLP/HeRo": "hero-roberta",
