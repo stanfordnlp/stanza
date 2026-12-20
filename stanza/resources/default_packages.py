@@ -840,6 +840,17 @@ TRANSFORMERS = {
     # xlm-roberta-large      95.20          92.73          85.50     80.75
     "ka": "FacebookAI/xlm-roberta-large",
 
+    # LVTB results, 1 run each, dev / test
+    #   transformer         POS              depparse
+    #   lv-roberta-base     94.35 / 93.77    92.85 / 92.88
+    #   lv-deberta-base     94.30 / 93.85    93.07 / 92.79
+    #   litlat-bert         93.49 / 93.07    91.79 / 91.81
+    #   lvbert              93.05 / 92.51    91.78 / 91.85
+    #   lv-mbert-large      92.55 / 91.96    92.32 / 92.26
+    # roberta and deberta are tied within the noise of a single run.
+    # roberta was chosen as the faster of the two
+    "lv": "AiLab-IMCS-UL/lv-roberta-base",
+
     # could also try:
     # l3cube-pune/marathi-bert-v2
     #  or
@@ -1105,6 +1116,13 @@ TRANSFORMER_NICKNAMES = {
 
     # ka - Georgian
     "jnz/electra-ka": "electra-ka",
+
+    # lv - Latvian
+    "AiLab-IMCS-UL/lv-deberta-base": "lv-deberta-base",
+    "AiLab-IMCS-UL/lv-roberta-base": "lv-roberta-base",
+    "AiLab-IMCS-UL/lv-mbert-large": "lv-mbert-large",
+    "AiLab-IMCS-UL/lvbert": "lvbert",
+    "EMBEDDIA/litlat-bert": "litlat-bert",
 
     # mr
     "l3cube-pune/marathi-roberta": "l3cube-marathi-roberta",
