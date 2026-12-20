@@ -26,7 +26,7 @@ from torch.nn.utils.rnn import pack_sequence, pad_packed_sequence, pack_padded_s
 
 from stanza.models.common.data import get_long_tensor
 from stanza.models.common.packed_lstm import PackedLSTM
-from stanza.models.common.utils import open_read_text, tensor_unsort, unsort
+from stanza.models.common.utils import load_torch_file, open_read_text, tensor_unsort, unsort
 from stanza.models.common.dropout import SequenceUnitDropout
 from stanza.models.common.vocab import UNK_ID, CharVocab
 
@@ -268,7 +268,7 @@ class CharacterLanguageModel(nn.Module):
 
     @classmethod
     def load(cls, filename, finetune=False):
-        state = torch.load(filename, lambda storage, loc: storage, weights_only=True)
+        state = load_torch_file(filename)
         # allow saving just the Model object,
         # and allow for old charlms to still work
         if 'state_dict' in state:
@@ -343,7 +343,7 @@ class CharacterLanguageModelTrainer():
         Note that you MUST set finetune=True if planning to continue training
         Otherwise the only benefit you will get will be a warm GPU
         """
-        state = torch.load(filename, lambda storage, loc: storage, weights_only=True)
+        state = load_torch_file(filename)
         model = CharacterLanguageModel.from_full_state(state['model'], finetune)
         model = model.to(args['device'])
 

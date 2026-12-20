@@ -14,6 +14,7 @@ import torch
 import torch.nn as nn
 
 from stanza.models.common.foundation_cache import load_pretrain
+from stanza.models.common.utils import load_torch_file
 from stanza.models.lemma_classifier.constants import ModelType
 
 from typing import List
@@ -129,7 +130,7 @@ class LemmaClassifier(ABC, nn.Module):
     @staticmethod
     def load(filename, args=None, foundation_cache=None):
         try:
-            checkpoint = torch.load(filename, lambda storage, loc: storage, weights_only=True)
+            checkpoint = load_torch_file(filename)
         except BaseException:
             logger.exception("Cannot load model from %s", filename)
             raise

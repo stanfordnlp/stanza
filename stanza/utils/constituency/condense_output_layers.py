@@ -74,6 +74,8 @@ import sys
 
 import torch
 
+from stanza.models.common.utils import load_torch_file
+
 logger = logging.getLogger('stanza.condense_output_layers')
 
 
@@ -121,7 +123,7 @@ def condense_model(input_path: str,
             layer_idx, original_size, live, dead, live_indices
     """
     logger.info("Loading: %s", input_path)
-    checkpoint = torch.load(input_path, map_location='cpu', weights_only=True)
+    checkpoint = load_torch_file(input_path)
 
     params = checkpoint['params']
     args   = params['config']

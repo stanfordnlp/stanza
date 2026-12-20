@@ -10,6 +10,7 @@ import json
 import logging
 import lzma
 import os
+import pickle
 import random
 import re
 import sys
@@ -89,6 +90,57 @@ def save_torch_file(params, filename):
         if os.path.exists(tmp_filename):
             os.remove(tmp_filename)
         raise
+
+class LegacyTorchFormatError(pickle.UnpicklingError):
+    """
+    A file in torch's legacy serialization format, which this torch can't load with weights_only=True
+    """
+
+def torch_version_at_least(major, minor):
+    """
+    Whether the installed torch is at least version major.minor
+    """
+    match = re.match(r"(\d+)\.(\d+)", torch.__version__)
+    if match is None:
+        return False
+    return (int(match.group(1)), int(match.group(2))) >= (major, minor)
+
+def load_torch_file(filename, map_location="cpu"):
+    """
+    torch.load filename with weights_only=True, explaining the failure if it can't be unpickled
+
+    Two different problems end in an UnpicklingError here:
+
+      - The file is in torch's legacy serialization format, which
+        torch 2.16 and later refuse to load with weights_only=True.
+        Older Stanza models were saved in that format.  Loading the
+        file and saving it again with torch 2.15 or earlier fixes it.
+      - The pickle holds something other than tensors and basic types,
+        as models saved before Stanza 1.12.1 can.  Loading the file and
+        saving it again with Stanza 1.12.1 or earlier fixes that.
+
+    The first is recognized by the file not being a zip archive while
+    the installed torch is 2.16 or later, and raises a
+    LegacyTorchFormatError, a subclass of UnpicklingError.  Everything
+    else gets the explanation for the second.
+
+    filename can be a str or a pathlib.Path
+    """
+    try:
+        return torch.load(filename, map_location=map_location, weights_only=True)
+    except pickle.UnpicklingError as e:
+        if torch_version_at_least(2, 16) and not zipfile.is_zipfile(filename):
+            raise LegacyTorchFormatError(
+                "%s is in torch's legacy serialization format, which torch %s cannot load with weights_only=True.  "
+                "Please load it and save it again with torch 2.15 or earlier, for example:\n"
+                "  python3 -c \"import sys, torch; torch.save(torch.load(sys.argv[1], weights_only=True), sys.argv[2])\" %s NEW_FILE.pt\n"
+                "If that load fails as well, the model is also older than Stanza 1.12.1, "
+                "and it needs to be loaded and saved with Stanza 1.12.1 or earlier first."
+                % (filename, torch.__version__, filename)) from e
+        raise pickle.UnpicklingError(
+            "Unpickling %s failed.  If this is because it is an older model that needs weights_only=False, "
+            "please convert it with a Stanza version 1.12.1 or earlier by loading and then saving."
+            % filename) from e
 
 @contextmanager
 def output_stream(filename=None):

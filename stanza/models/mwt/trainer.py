@@ -203,7 +203,7 @@ class Trainer(BaseTrainer):
 
     def load(self, filename):
         try:
-            checkpoint = torch.load(filename, lambda storage, loc: storage, weights_only=True)
+            checkpoint = utils.load_torch_file(filename)
         except BaseException:
             logger.error("Cannot load model from {}".format(filename))
             raise

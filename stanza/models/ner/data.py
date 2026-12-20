@@ -4,6 +4,7 @@ import torch
 
 from stanza.models.common.bert_embedding import filter_data, needs_length_filter
 from stanza.models.common.data import map_to_ids, get_long_tensor, sort_all
+from stanza.models.common.utils import load_torch_file
 from stanza.models.common.vocab import PAD_ID, VOCAB_PREFIX
 from stanza.models.pos.vocab import CharVocab, CompositeVocab, WordVocab
 from stanza.models.ner.vocab import MultiVocab
@@ -55,7 +56,7 @@ class DataLoader:
     def init_vocab(self, data):
         def from_model(model_filename):
             """ Try loading vocab from charLM model file. """
-            state_dict = torch.load(model_filename, lambda storage, loc: storage, weights_only=True)
+            state_dict = load_torch_file(model_filename)
             if 'vocab' in state_dict:
                 return state_dict['vocab']
             if 'model' in state_dict and 'vocab' in state_dict['model']:

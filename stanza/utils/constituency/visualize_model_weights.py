@@ -57,6 +57,8 @@ import matplotlib.colors as mcolors
 import numpy as np
 import torch
 
+from stanza.models.common.utils import load_torch_file
+
 
 # ---------------------------------------------------------------------------
 # Checkpoint loading
@@ -67,7 +69,7 @@ def load_checkpoint(path):
     Load a raw checkpoint dict without constructing the full model.
     The model state dict lives at checkpoint['params']['model'].
     """
-    checkpoint = torch.load(path, map_location='cpu', weights_only=True)
+    checkpoint = load_torch_file(path)
     return checkpoint
 
 

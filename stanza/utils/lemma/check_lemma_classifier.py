@@ -18,6 +18,8 @@ Usage:
 import sys
 import torch
 
+from stanza.models.common.utils import load_torch_file
+
 
 def effective_rank(W, thresholds=(0.90, 0.95, 0.99)):
     """
@@ -81,7 +83,7 @@ def main():
 
     path = sys.argv[1]
     print(f"Loading: {path}\n")
-    checkpoint = torch.load(path, map_location="cpu", weights_only=True)
+    checkpoint = load_torch_file(path)
 
     # Case 1: combined lemmatizer — contextual lemmatizers under 'contextual'
     if "contextual" in checkpoint and isinstance(checkpoint["contextual"], list) and len(checkpoint.get("contextual", [])) > 0:
