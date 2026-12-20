@@ -17,10 +17,9 @@ from stanza.models.classifiers.config import CNNConfig, ConstituencyConfig
 from stanza.models.classifiers.utils import ModelType, WVType, ExtraVectors
 from stanza.models.common.foundation_cache import load_bert, load_bert_with_peft, load_charlm, load_pretrain
 from stanza.models.common.peft_config import build_peft_wrapper, load_peft_wrapper
-from stanza.models.common.utils import get_split_optimizer, load_elmo
+from stanza.models.common.utils import get_split_optimizer, load_elmo, load_torch_file
 from stanza.models.constituency.tree_embedding import TreeEmbedding
 
-from pickle import UnpicklingError
 import warnings
 
 logger = logging.getLogger('stanza')
@@ -73,10 +72,7 @@ class Trainer:
             else:
                 raise FileNotFoundError("Cannot find model in {} or in {}".format(filename, os.path.join(args.save_dir, filename)))
         try:
-            try:
-                checkpoint = torch.load(filename, lambda storage, loc: storage, weights_only=True)
-            except UnpicklingError as e:
-                raise UnpicklingError("Unpickling %s failed.  If this is because it is an older model that needs weights_only=False, please convert it with a Stanza version 1.12.1 or earlier by loading and then saving." % filename) from e
+            checkpoint = load_torch_file(filename)
         except BaseException:
             logger.exception("Cannot load model from {}".format(filename))
             raise

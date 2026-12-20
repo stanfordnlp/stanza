@@ -1,5 +1,7 @@
 import torch
 
+from stanza.models.common.utils import load_torch_file
+
 class Trainer:
     def change_lr(self, new_lr):
         for param_group in self.optimizer.param_groups:
@@ -13,7 +15,7 @@ class Trainer:
         torch.save(savedict, filename)
 
     def load(self, filename):
-        savedict = torch.load(filename, lambda storage, loc: storage, weights_only=True)
+        savedict = load_torch_file(filename)
 
         self.model.load_state_dict(savedict['model'])
         if self.args['mode'] == 'train':

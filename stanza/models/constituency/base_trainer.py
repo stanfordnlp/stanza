@@ -4,7 +4,6 @@ import os
 
 import torch
 
-from pickle import UnpicklingError
 import warnings
 
 from stanza.models.common import utils
@@ -96,10 +95,7 @@ class BaseTrainer:
             else:
                 raise FileNotFoundError("Cannot find model in {} or in {}".format(filename, os.path.join(args['save_dir'], filename)))
         try:
-            try:
-                checkpoint = torch.load(filename, lambda storage, loc: storage, weights_only=True)
-            except UnpicklingError as e:
-                raise UnpicklingError("Unpickling %s failed.  If this is because it is an older model that needs weights_only=False, please convert it with a Stanza version 1.12.1 or earlier by loading and then saving." % filename) from e
+            checkpoint = utils.load_torch_file(filename)
         except BaseException:
             logger.exception("Cannot load model from %s", filename)
             raise

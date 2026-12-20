@@ -11,7 +11,7 @@ from .vocab import BaseVocab, VOCAB_PREFIX
 
 from stanza.resources.common import DEFAULT_MODEL_DIR
 
-from pickle import UnpicklingError
+from stanza.models.common.utils import load_torch_file
 
 logger = logging.getLogger('stanza')
 
@@ -66,10 +66,7 @@ class Pretrain:
     def load(self):
         if not os.path.exists(self.filename):
             raise FileNotFoundError("Pretrained file %s does not exist.  Word vector files can be converted to a pretrain with python3 -m stanza.utils.pretrain.convert_pretrain" % self.filename)
-        try:
-            data = torch.load(self.filename, lambda storage, loc: storage, weights_only=True)
-        except UnpicklingError as e:
-            raise UnpicklingError("Unpickling %s failed.  If this is because it is an older model that needs weights_only=False, please convert it with a Stanza version 1.12.1 or earlier by loading and then saving." % self.filename) from e
+        data = load_torch_file(self.filename)
         logger.debug("Loaded pretrain from {}".format(self.filename))
         if not isinstance(data, dict):
             raise RuntimeError("File {} exists but is not a stanza pretrain file.  It is not a dict, whereas a Stanza pretrain should have a dict with 'emb' and 'vocab'".format(self.filename))

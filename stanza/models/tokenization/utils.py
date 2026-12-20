@@ -11,7 +11,7 @@ import torch
 from torch.utils.data import DataLoader as TorchDataLoader
 
 import stanza.utils.default_paths as default_paths
-from stanza.models.common.utils import ud_scores, harmonic_mean
+from stanza.models.common.utils import ud_scores, harmonic_mean, load_torch_file
 from stanza.models.common.doc import Document
 from stanza.utils.conll import CoNLL
 from stanza.models.common.doc import *
@@ -95,7 +95,7 @@ def load_external_dict_from_model(model_file):
 
     Raises ValueError if the model has neither, as it was not built with dictionary features.
     """
-    checkpoint = torch.load(model_file, lambda storage, loc: storage, weights_only=True)
+    checkpoint = load_torch_file(model_file)
     external_dict = checkpoint.get('external_dict', None)
     if external_dict is not None:
         original_source = checkpoint['config'].get('external_dict_source', None)

@@ -41,6 +41,8 @@ logger = logging.getLogger(__name__)
 
 import orjson
 
+from stanza.models.common.utils import LegacyTorchFormatError, load_torch_file
+
 _POS_INDEPENDENT  = "*"
 _DICTS_VERSION_LEGACY     = 1
 _DICTS_VERSION_POS_PICKLE = 2   # gzip+pickle, replaced by v3
@@ -135,7 +137,9 @@ def _pack_pos_dict(pos_dict):
 def convert(input_path, output_path):
     logger.info("Loading checkpoint: %s", input_path)
     try:
-        checkpoint = torch.load(input_path, map_location="cpu", weights_only=True)
+        checkpoint = load_torch_file(input_path)
+    except LegacyTorchFormatError:
+        raise
     except pickle.UnpicklingError as e:
         raise RuntimeError(
             f"{input_path} contains objects outside the types a Stanza lemmatizer "

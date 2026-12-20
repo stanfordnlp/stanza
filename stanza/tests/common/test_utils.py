@@ -163,3 +163,66 @@ def test_save_torch_file(tmp_path):
     utils.save_torch_file({'x': torch.arange(3)}, filename)
     assert torch.equal(torch.load(filename, weights_only=True)['x'], torch.arange(3))
     assert not os.path.exists(str(filename) + ".tmp")
+
+class UnlistedObject:
+    """
+    A class which torch.load(weights_only=True) has no reason to allow
+    """
+
+def test_torch_version_at_least(monkeypatch):
+    import torch
+    monkeypatch.setattr(torch, "__version__", "2.16.0+cu132")
+    assert utils.torch_version_at_least(2, 16)
+    assert utils.torch_version_at_least(2, 15)
+    assert not utils.torch_version_at_least(2, 17)
+    monkeypatch.setattr(torch, "__version__", "2.9.1")
+    assert not utils.torch_version_at_least(2, 16)
+    monkeypatch.setattr(torch, "__version__", "3.0.0")
+    assert utils.torch_version_at_least(2, 16)
+    monkeypatch.setattr(torch, "__version__", "unknown")
+    assert not utils.torch_version_at_least(2, 16)
+
+def test_load_torch_file(tmp_path):
+    """
+    load_torch_file reads what save_torch_file writes
+    """
+    import torch
+    filename = tmp_path / "saved.pt"
+    utils.save_torch_file({'x': torch.arange(3)}, filename)
+    assert torch.equal(utils.load_torch_file(filename)['x'], torch.arange(3))
+
+def test_load_torch_file_legacy_format(tmp_path):
+    """
+    A file in the legacy serialization format is explained as such where torch refuses it
+    """
+    import torch
+    filename = tmp_path / "legacy.pt"
+    torch.save({'x': torch.arange(3)}, filename, _use_new_zipfile_serialization=False)
+    if utils.torch_version_at_least(2, 16):
+        with pytest.raises(utils.LegacyTorchFormatError, match="legacy serialization format"):
+            utils.load_torch_file(filename)
+    else:
+        assert torch.equal(utils.load_torch_file(filename)['x'], torch.arange(3))
+
+def test_load_torch_file_unlisted_object(tmp_path):
+    """
+    A zip file with an object weights_only refuses gets the explanation about older Stanza models
+    """
+    import torch
+    filename = tmp_path / "unlisted.pt"
+    torch.save({'x': UnlistedObject()}, filename)
+    with pytest.raises(utils.pickle.UnpicklingError, match="1.12.1") as exc_info:
+        utils.load_torch_file(filename)
+    assert not isinstance(exc_info.value, utils.LegacyTorchFormatError)
+
+def test_load_torch_file_unlisted_object_older_torch(tmp_path, monkeypatch):
+    """
+    With torch before 2.16, a legacy file which fails to load is not blamed on its format
+    """
+    import torch
+    filename = tmp_path / "legacy_unlisted.pt"
+    torch.save({'x': UnlistedObject()}, filename, _use_new_zipfile_serialization=False)
+    monkeypatch.setattr(torch, "__version__", "2.15.0")
+    with pytest.raises(utils.pickle.UnpicklingError, match="1.12.1") as exc_info:
+        utils.load_torch_file(filename)
+    assert not isinstance(exc_info.value, utils.LegacyTorchFormatError)

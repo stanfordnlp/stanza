@@ -17,7 +17,6 @@ except ImportError:
 import torch
 import transformers     # type: ignore
 
-from pickle import UnpicklingError
 import warnings
 
 from stanza.utils.get_tqdm import get_tqdm   # type: ignore
@@ -41,6 +40,7 @@ from stanza.models.coref.tokenizer_customization import *
 from stanza.models.common.bert_embedding import load_tokenizer
 from stanza.models.common.foundation_cache import load_bert, load_bert_with_peft, NoTransformerFoundationCache
 from stanza.models.common.peft_config import build_peft_wrapper, load_peft_wrapper
+from stanza.models.common.utils import load_torch_file
 
 import torch.nn as nn
 
@@ -257,10 +257,7 @@ class CorefModel:  # pylint: disable=too-many-instance-attributes
         if map_location is None:
             map_location = self.config.device
         logger.debug(f"Loading from {path}...")
-        try:
-            state_dicts = torch.load(path, map_location=map_location, weights_only=True)
-        except UnpicklingError as e:
-            raise UnpicklingError("Unpickling %s failed.  If this is because it is an older model that needs weights_only=False, please convert it with a Stanza version 1.12.1 or earlier by loading and then saving." % path) from e
+        state_dicts = load_torch_file(path, map_location=map_location)
         self.epochs_trained = state_dicts.pop("epochs_trained", 0)
         # just ignore a config in the model, since we should already have one
         # TODO: some config elements may be fixed parameters of the model,
@@ -334,10 +331,7 @@ class CorefModel:  # pylint: disable=too-many-instance-attributes
             raise FileNotFoundError("coref model got an invalid path |%s|" % path)
         if not os.path.exists(path):
             raise FileNotFoundError("coref model file %s not found" % path)
-        try:
-            state_dicts = torch.load(path, map_location=map_location, weights_only=True)
-        except UnpicklingError as e:
-            raise UnpicklingError("Unpickling %s failed.  If this is because it is an older model that needs weights_only=False, please convert it with a Stanza version 1.12.1 or earlier by loading and then saving." % path) from e
+        state_dicts = load_torch_file(path, map_location=map_location)
         epochs_trained = state_dicts.pop("epochs_trained", 0)
         config = state_dicts.pop('config', None)
         if config is None:
