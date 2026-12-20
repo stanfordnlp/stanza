@@ -45,7 +45,7 @@ class TestEnsemble:
         trainer, _ = build_ensemble(trainers[0].args, pt, model_names, foundation_cache=None, device=None)
 
         ensemble_name = "ensemble.pt"
-        trainer.save(ensemble_name)
+        trainer.save(str(tmp_path / ensemble_name))
 
         # this was created by run_training
         dev_path = str(tmp_path / "dev.conllu")
