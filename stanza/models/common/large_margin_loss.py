@@ -45,10 +45,12 @@ class LargeMarginInSoftmaxLoss(nn.CrossEntropyLoss):
         self.deg_logit = deg_logit
 
     def forward(self, input, target):
-        N = input.size(0) # number of samples
         C = input.size(1) # number of classes
+        valid = target != self.ignore_index
         Mask = torch.zeros_like(input, requires_grad=False)
-        Mask[range(N),target] = 1
+        if valid.any():
+            valid_indices = valid.nonzero(as_tuple=True)[0]
+            Mask[valid_indices, target[valid_indices]] = 1
 
         if self.deg_logit is not None:
             input = input - self.deg_logit * Mask
@@ -58,10 +60,12 @@ class LargeMarginInSoftmaxLoss(nn.CrossEntropyLoss):
 
         X = input - 1.e6 * Mask # [N x C], excluding the target class
         reg = 0.5 * ((F.softmax(X, dim=1) - 1.0/(C-1)) * F.log_softmax(X, dim=1) * (1.0-Mask)).sum(dim=1)
+        reg = reg * valid.to(reg.dtype)
         if self.reduction == 'sum':
             reg = reg.sum()
         elif self.reduction == 'mean':
-            reg = reg.mean()
+            num_valid = valid.sum()
+            reg = reg.sum() / num_valid if num_valid > 0 else reg.sum()
         elif self.reduction == 'none':
             reg = reg
 
