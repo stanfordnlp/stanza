@@ -17,7 +17,7 @@ from stanza.models.classifiers.config import CNNConfig, ConstituencyConfig
 from stanza.models.classifiers.utils import ModelType, WVType, ExtraVectors
 from stanza.models.common.foundation_cache import load_bert, load_bert_with_peft, load_charlm, load_pretrain
 from stanza.models.common.peft_config import build_peft_wrapper, load_peft_wrapper
-from stanza.models.common.utils import get_split_optimizer
+from stanza.models.common.utils import get_split_optimizer, load_elmo
 from stanza.models.constituency.tree_embedding import TreeEmbedding
 
 from pickle import UnpicklingError
@@ -125,7 +125,7 @@ class Trainer:
             model_params['config'] = CNNConfig(**model_params['config'])
 
             pretrain = Trainer.load_pretrain(args, foundation_cache)
-            elmo_model = utils.load_elmo(args.elmo_model) if args.use_elmo else None
+            elmo_model = load_elmo(args.elmo_model) if args.use_elmo else None
 
             if model_params['config'].has_charlm_forward:
                 charmodel_forward = load_charlm(args.charlm_forward_file, foundation_cache)
@@ -227,7 +227,7 @@ class Trainer:
 
         if args.model_type == ModelType.CNN:
             pretrain = Trainer.load_pretrain(args, foundation_cache=None)
-            elmo_model = utils.load_elmo(args.elmo_model) if args.use_elmo else None
+            elmo_model = load_elmo(args.elmo_model) if args.use_elmo else None
             charmodel_forward = load_charlm(args.charlm_forward_file)
             charmodel_backward = load_charlm(args.charlm_backward_file)
             peft_name = None
