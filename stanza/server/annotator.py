@@ -120,14 +120,19 @@ class Annotator(Process):
         """
         Process.__init__(self)
         self.host, self.port = host, port
-        self._Handler.annotator = self
 
     def run(self):
         """
         Runs the server using Python's simple HTTPServer.
         TODO: make this multithreaded.
+
+        This runs in the child process, so the handler class pointing
+        at this annotator is built here.  Under the spawn and forkserver
+        start methods, the child gets a fresh copy of the module, so a
+        class attribute set in the parent would not be there.
         """
-        httpd = HTTPServer((self.host, self.port), self._Handler)
+        handler = type("Handler", (self._Handler,), {"annotator": self})
+        httpd = HTTPServer((self.host, self.port), handler)
         sa = httpd.socket.getsockname()
         serve_message = "Serving HTTP on {host} port {port} (http://{host}:{port}/) ..."
         print(serve_message.format(host=sa[0], port=sa[1]))
