@@ -460,7 +460,12 @@ def download_file(url, path, proxies, raise_for_status=False):
         if version.parse(huggingface_hub.__version__) < version.parse("1.0.0"):
             kwargs["local_dir_use_symlinks"] = False
         cached = huggingface_hub.hf_hub_download(**kwargs)
-        shutil.copy2(cached, path)
+        # copyfile copies only the contents, so the new file gets the
+        # same umask-based permissions as a file written by requests.
+        # The permissions of the cached file are not suitable to copy:
+        # huggingface_hub marks blobs in its shared store read-only,
+        # and possibly unreadable by group and other.
+        shutil.copyfile(cached, path)
         return 200
 
     verbose = logger.level in [0, 10, 20]
