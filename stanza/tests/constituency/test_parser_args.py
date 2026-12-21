@@ -73,6 +73,24 @@ def test_save_name_composition():
     args = parse(*save_name, '--max_label_composition', 'film')
     assert constituency_parser.build_model_filename(args) == os.path.join('saved_models', 'id_icon_maxfilm_constituency.pt')
 
+def test_save_name_contrastive():
+    """
+    {contrastive} in the save_name has the weight, margin, and min count, or is empty if the loss is off
+    """
+    save_name = ['--save_name', '{shorthand}_{contrastive}_constituency.pt', '--shorthand', 'id_icon', '--save_dir', 'saved_models']
+    args = parse(*save_name)
+    assert constituency_parser.build_model_filename(args) == os.path.join('saved_models', 'id_icon_constituency.pt')
+
+    args = parse(*save_name, '--contrastive_weight', '1.0')
+    assert constituency_parser.build_model_filename(args) == os.path.join('saved_models', 'id_icon_ctr1m0.5c5_constituency.pt')
+
+    args = parse(*save_name, '--contrastive_weight', '0.3', '--contrastive_margin', '0.7', '--contrastive_min_count', '10')
+    assert constituency_parser.build_model_filename(args) == os.path.join('saved_models', 'id_icon_ctr0.3m0.7c10_constituency.pt')
+
+    # the margin and count alone do not turn the loss on
+    args = parse(*save_name, '--contrastive_margin', '0.7')
+    assert constituency_parser.build_model_filename(args) == os.path.join('saved_models', 'id_icon_constituency.pt')
+
 def test_save_name_extension():
     """
     An empty field right before the extension does not leave a _ behind

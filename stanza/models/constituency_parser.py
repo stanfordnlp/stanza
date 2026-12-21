@@ -1025,6 +1025,12 @@ def build_model_filename(args):
     if args['max_label_composition'] != 'none':
         composition = composition + args['max_label_composition']
 
+    # weight, margin, and min count of the contrastive loss, such as ctr1m0.5c5
+    if args['contrastive_weight'] > 0:
+        contrastive = "ctr%gm%gc%d" % (args['contrastive_weight'], args['contrastive_margin'], args['contrastive_min_count'])
+    else:
+        contrastive = ""
+
     model_save_file = args['save_name'].format(shorthand=args['shorthand'],
                                                oracle_level=args['oracle_level'],
                                                embedding=embedding,
@@ -1039,6 +1045,7 @@ def build_model_filename(args):
                                                rattn=rattn,
                                                word_position_dropout=word_position_dropout,
                                                composition=composition,
+                                               contrastive=contrastive,
                                                seed=args['seed'])
     model_save_file = utils.clean_model_file_name(model_save_file)
     logger.info("Expanded save_name: %s", model_save_file)
