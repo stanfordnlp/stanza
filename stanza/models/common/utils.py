@@ -762,6 +762,26 @@ def embedding_name(args):
 
     return embedding
 
+def clean_model_file_name(model_file):
+    """
+    Clean up the separators left behind by empty fields in an expanded save_name
+
+    For example, "{shorthand}_{embedding}_{finetune}_parser.pt" with an
+    empty finetune expands to "en_ewt_charlm__parser.pt", and a field
+    right before the extension can leave "en_ewt_charlm_.pt"
+
+    Runs of "_" become a single "_".  In the file name itself, any run
+    of "." and "_" with at least one "." in it becomes a single ".", so
+    "_.", "._", and ".." all become ".".  The directories are left
+    alone, as ".." means something there.
+    """
+    model_file = re.sub("_+", "_", model_file)
+    model_dir, model_base = os.path.split(model_file)
+    model_base = re.sub("[._]*[.][._]*", ".", model_base)
+    if not model_dir:
+        return model_base
+    return os.path.join(model_dir, model_base)
+
 def standard_model_file_name(args, model_type, **kwargs):
     """
     Returns a model file name based on some common args found in the various models.
@@ -812,7 +832,7 @@ def standard_model_file_name(args, model_type, **kwargs):
     }
     format_args.update(**kwargs)
     model_file = args['save_name'].format(**format_args)
-    model_file = re.sub("_+", "_", model_file)
+    model_file = clean_model_file_name(model_file)
 
     model_dir = os.path.split(model_file)[0]
 

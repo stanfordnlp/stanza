@@ -226,3 +226,34 @@ def test_load_torch_file_unlisted_object_older_torch(tmp_path, monkeypatch):
     with pytest.raises(utils.pickle.UnpicklingError, match="1.12.1") as exc_info:
         utils.load_torch_file(filename)
     assert not isinstance(exc_info.value, utils.LegacyTorchFormatError)
+
+def test_clean_model_file_name():
+    # runs of _ become one _
+    assert utils.clean_model_file_name("en_ewt_charlm__parser.pt") == "en_ewt_charlm_parser.pt"
+    assert utils.clean_model_file_name("en_ewt___parser.pt") == "en_ewt_parser.pt"
+    # an empty field before the extension
+    assert utils.clean_model_file_name("en_ewt_charlm_.pt") == "en_ewt_charlm.pt"
+    assert utils.clean_model_file_name("en_ewt_charlm__.pt") == "en_ewt_charlm.pt"
+    # an empty field after a .
+    assert utils.clean_model_file_name("en_ewt._parser.pt") == "en_ewt.parser.pt"
+    assert utils.clean_model_file_name("en_ewt..pt") == "en_ewt.pt"
+    assert utils.clean_model_file_name("en_ewt_._.pt") == "en_ewt.pt"
+    # names with nothing to clean are unchanged, including numbers in the name
+    assert utils.clean_model_file_name("id_icon_wpd0.2_constituency.pt") == "id_icon_wpd0.2_constituency.pt"
+    assert utils.clean_model_file_name("model.tar.gz") == "model.tar.gz"
+    # directories keep their ..
+    assert utils.clean_model_file_name(os.path.join("..", "saved_models", "en_ewt_.pt")) == os.path.join("..", "saved_models", "en_ewt.pt")
+    assert utils.clean_model_file_name(os.path.join("saved_models", "en_ewt__parser.pt")) == os.path.join("saved_models", "en_ewt_parser.pt")
+
+def test_standard_model_file_name_extension():
+    """
+    An empty field right before the extension does not leave a _ behind
+    """
+    args = {'save_name': "{shorthand}_{embedding}_{finetune}.pt",
+            'save_dir': "saved_models",
+            'shorthand': "en_ewt",
+            'batch_size': 10,
+            'wordvec_pretrain_file': None,
+            'charlm': False}
+    model_file = utils.standard_model_file_name(args, "tagger")
+    assert model_file == os.path.join("saved_models", "en_ewt_nopretrain.pt")

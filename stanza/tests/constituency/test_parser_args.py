@@ -55,3 +55,13 @@ def test_save_name_word_position_dropout():
 
     args = parse('--save_name', '{shorthand}_{word_position_dropout}_constituency.pt', '--shorthand', 'id_icon', '--save_dir', 'saved_models', '--word_position_dropout', '0.2')
     assert constituency_parser.build_model_filename(args) == os.path.join('saved_models', 'id_icon_wpd0.2_constituency.pt')
+
+def test_save_name_extension():
+    """
+    An empty field right before the extension does not leave a _ behind
+    """
+    args = parse('--save_name', '{shorthand}_{word_position_dropout}.pt', '--shorthand', 'id_icon', '--save_dir', 'saved_models')
+    assert constituency_parser.build_model_filename(args) == os.path.join('saved_models', 'id_icon.pt')
+
+    args = parse('--save_name', '{shorthand}_{word_position_dropout}.pt', '--shorthand', 'id_icon', '--save_dir', 'saved_models', '--word_position_dropout', '0.2')
+    assert constituency_parser.build_model_filename(args) == os.path.join('saved_models', 'id_icon_wpd0.2.pt')

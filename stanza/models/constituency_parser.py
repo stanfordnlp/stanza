@@ -162,7 +162,6 @@ import argparse
 import logging
 import os
 import random
-import re
 
 import torch
 
@@ -951,7 +950,7 @@ def build_model_filename(args):
                                                rattn=rattn,
                                                word_position_dropout=word_position_dropout,
                                                seed=args['seed'])
-    model_save_file = re.sub("_+", "_", model_save_file)
+    model_save_file = utils.clean_model_file_name(model_save_file)
     logger.info("Expanded save_name: %s", model_save_file)
 
     model_dir = os.path.split(model_save_file)[0]
