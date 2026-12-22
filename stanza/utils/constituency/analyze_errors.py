@@ -1,0 +1,460 @@
+"""
+Break down the errors a constituency parser makes on a treebank
+
+The question this answers is which kinds of errors cost the most F1,
+so that an experiment can target those errors.  For example, the
+contrastive loss (--contrastive_weight) corrupts trees by removing or
+adding a single binary node, which only helps if errors of that kind
+are a large part of what the parser gets wrong.
+
+First write the predicted trees with the parser.  --mode predict writes
+both the gold and the predicted trees, in the same order:
+
+  python3 -m stanza.models.constituency_parser --mode predict --eval_file data/constituency/id_icon_dev.mrg \\
+      --save_name saved_models/constituency/id_icon_charlm_constituency.pt --predict_dir . --predict_file id_icon_dev
+
+  python3 -m stanza.utils.constituency.analyze_errors id_icon_dev.orig.mrg id_icon_dev.pred.mrg
+
+Each bracket in only one of the two trees is put in the first of these
+categories which fits:
+
+  label:       the other tree has an unmatched bracket over the same
+               span, with a different label
+  unary:       the other tree has the same span, but a unary chain
+               there has a node more or less
+  crossing:    the bracket crosses a bracket of the other tree
+  single node: a missing or extra node with exactly two children, which
+               is the kind of error the contrastive loss flips.  The
+               other tree has the same parent, with the same two
+               children next to each other directly under it
+  other:       anything else, such as a flatter or deeper structure
+               which does not cross the other tree
+
+The brackets are labeled spans of the internal nodes, not counting the
+root of each tree or the preterminals.  This is close to EvalB, but
+not the same, as EvalB has its own rules for punctuation and some
+labels, so the F1 here will differ a little from the official score.
+
+The first error of each tree in the IN_ORDER transition sequence is
+also counted, using error_analysis_in_order.
+
+With --model, the script also loads the parser and measures how
+similar the composed embeddings of the gold and the corrupted
+constituents are, for two sets of flips applied to the gold trees:
+the binary node patterns of the training trees (--train_file), as
+used by the contrastive loss, and the single node errors found in the
+predicted trees.  The model composes the trees with the tags of the
+gold trees, which may differ from the tags it was trained with if
+the training used retagging.
+
+The output is markdown tables, for pasting into an issue or notes.
+"""
+
+import argparse
+from collections import Counter, defaultdict, namedtuple
+import logging
+import random
+
+import numpy as np
+import torch
+
+from stanza.models.common.foundation_cache import FoundationCache
+from stanza.models.constituency import error_analysis_in_order
+from stanza.models.constituency import parser_training
+from stanza.models.constituency import tree_reader
+from stanza.models.constituency.parse_tree import Tree
+from stanza.models.constituency.trainer import Trainer
+
+logger = logging.getLogger('stanza.constituency.analyze_errors')
+
+CATEGORIES = ("label", "unary", "crossing", "single node", "other")
+
+# a node of a tree, along with its parent, for one of the brackets being compared
+Bracket = namedtuple('Bracket', ['node', 'parent'])
+
+class ErrorStats:
+    """
+    Counts of the brackets and errors over a whole treebank
+
+    missing are brackets in the gold trees but not the predicted trees,
+    extra are brackets in the predicted trees but not the gold trees
+    """
+    def __init__(self):
+        self.gold_brackets = 0
+        self.pred_brackets = 0
+        self.matched_brackets = 0
+        self.tags = 0
+        self.tags_correct = 0
+        self.trees = 0
+        self.trees_correct = 0
+        self.categories = {"missing": Counter(), "extra": Counter()}
+        # for each side and category, the labels of the brackets
+        self.labels = {"missing": defaultdict(Counter), "extra": defaultdict(Counter)}
+        # (gold label, predicted label) for each label error
+        self.label_errors = Counter()
+        # (parent, binary, left, right, should_nest) for each single node error
+        # should_nest is True if the node was missing, the same as single_missing_node_errors
+        self.single_nodes = Counter()
+        self.first_errors = Counter()
+
+def collect_brackets(tree):
+    """
+    Return the Bracket of each internal node of a tree, except the root and the preterminals
+
+    The tree has to be marked with mark_spans first
+    """
+    brackets = []
+    def helper(node, parent):
+        if node.is_leaf() or node.is_preterminal():
+            return
+        if parent is not None:
+            brackets.append(Bracket(node, parent))
+        for child in node.children:
+            helper(child, node)
+    helper(tree, None)
+    return brackets
+
+def index_nodes(tree):
+    """
+    Map (start, end, label) to the internal nodes of a tree, including the root
+
+    The tree has to be marked with mark_spans first
+    """
+    index = defaultdict(list)
+    def helper(node):
+        if node.is_leaf() or node.is_preterminal():
+            return
+        index[(node.start_index, node.end_index, node.label)].append(node)
+        for child in node.children:
+            helper(child)
+    helper(tree)
+    return index
+
+def span(node):
+    return (node.start_index, node.end_index)
+
+def crosses(first, second):
+    """
+    Whether two (start, end) spans overlap without one containing the other
+    """
+    return ((first[0] < second[0] < first[1] < second[1]) or
+            (second[0] < first[0] < second[1] < first[1]))
+
+def same_child(first, second):
+    """
+    Whether two nodes in different trees cover the same span with the same label
+
+    Preterminals only need the same span, as the predicted tags may come from a different tagger
+    """
+    if span(first) != span(second):
+        return False
+    if first.is_preterminal() and second.is_preterminal():
+        return True
+    return first.label == second.label
+
+def single_node_pattern(bracket, other_index, is_missing):
+    """
+    If bracket is a single node missing from, or added to, the other tree, return its pattern
+
+    The pattern is (parent, binary, left, right, should_nest), with the
+    left and right labels from the gold tree, so that it can be passed
+    to Tree.missing_node_flips to flip a gold tree the same way.
+
+    bracket is from one tree, other_index is index_nodes of the other tree.
+    The node has exactly two children, and the other tree has a node
+    with the same span and label as the parent, with the two children
+    next to each other directly under it.
+    """
+    node, parent = bracket
+    if len(node.children) != 2:
+        return None
+    left, right = node.children
+    for other_parent in other_index.get((parent.start_index, parent.end_index, parent.label), ()):
+        for other_left, other_right in zip(other_parent.children[:-1], other_parent.children[1:]):
+            if same_child(left, other_left) and same_child(right, other_right):
+                if is_missing:
+                    return (parent.label, node.label, left.label, right.label, True)
+                return (parent.label, node.label, other_left.label, other_right.label, False)
+    return None
+
+def unmatched_brackets(brackets, other_brackets):
+    """
+    Return the brackets whose (label, start, end) is not matched in other_brackets, counting duplicates
+    """
+    other_counts = Counter((x.node.label,) + span(x.node) for x in other_brackets)
+    unmatched = []
+    for bracket in brackets:
+        key = (bracket.node.label,) + span(bracket.node)
+        if other_counts[key] > 0:
+            other_counts[key] -= 1
+        else:
+            unmatched.append(bracket)
+    return unmatched
+
+def analyze_pair(gold, pred, stats):
+    """
+    Add the brackets and errors of one gold and predicted tree to stats
+    """
+    gold_tags = [x.label for x in gold.yield_preterminals()]
+    pred_tags = [x.label for x in pred.yield_preterminals()]
+    if gold.leaf_labels() != pred.leaf_labels():
+        raise ValueError("Gold and predicted trees have different words:\n{}\n{}".format(gold, pred))
+    stats.trees += 1
+    stats.tags += len(gold_tags)
+    stats.tags_correct += sum(x == y for x, y in zip(gold_tags, pred_tags))
+
+    gold.mark_spans()
+    pred.mark_spans()
+    gold_brackets = collect_brackets(gold)
+    pred_brackets = collect_brackets(pred)
+    stats.gold_brackets += len(gold_brackets)
+    stats.pred_brackets += len(pred_brackets)
+
+    missing = unmatched_brackets(gold_brackets, pred_brackets)
+    extra = unmatched_brackets(pred_brackets, gold_brackets)
+    stats.matched_brackets += len(gold_brackets) - len(missing)
+    if len(missing) == 0 and len(extra) == 0:
+        stats.trees_correct += 1
+
+    try:
+        stats.first_errors[error_analysis_in_order.analyze_tree(gold, pred).name] += 1
+    except (IndexError, ValueError):
+        # the first error analysis has some cases it cannot handle
+        stats.first_errors["ANALYSIS FAILED"] += 1
+
+    # brackets over the same span with different labels are label errors
+    missing_by_span = defaultdict(list)
+    for bracket in missing:
+        missing_by_span[span(bracket.node)].append(bracket)
+    extra_by_span = defaultdict(list)
+    for bracket in extra:
+        extra_by_span[span(bracket.node)].append(bracket)
+    label_matched = set()
+    for bracket_span, missing_brackets in missing_by_span.items():
+        for gold_bracket, pred_bracket in zip(missing_brackets, extra_by_span.get(bracket_span, ())):
+            stats.label_errors[(gold_bracket.node.label, pred_bracket.node.label)] += 1
+            label_matched.add(id(gold_bracket.node))
+            label_matched.add(id(pred_bracket.node))
+
+    gold_spans = set(span(x.node) for x in gold_brackets) | {span(gold)}
+    pred_spans = set(span(x.node) for x in pred_brackets) | {span(pred)}
+    gold_index = index_nodes(gold)
+    pred_index = index_nodes(pred)
+
+    def categorize(bracket, other_spans, other_index, is_missing):
+        if id(bracket.node) in label_matched:
+            return "label"
+        bracket_span = span(bracket.node)
+        if bracket_span in other_spans:
+            return "unary"
+        if any(crosses(bracket_span, other_span) for other_span in other_spans):
+            return "crossing"
+        pattern = single_node_pattern(bracket, other_index, is_missing)
+        if pattern is not None:
+            stats.single_nodes[pattern] += 1
+            return "single node"
+        return "other"
+
+    for side, brackets, other_spans, other_index in (("missing", missing, pred_spans, pred_index),
+                                                     ("extra", extra, gold_spans, gold_index)):
+        for bracket in brackets:
+            category = categorize(bracket, other_spans, other_index, side == "missing")
+            stats.categories[side][category] += 1
+            stats.labels[side][category][bracket.node.label] += 1
+
+def analyze_treebank(gold_trees, pred_trees):
+    if len(gold_trees) != len(pred_trees):
+        raise ValueError("Got %d gold trees and %d predicted trees" % (len(gold_trees), len(pred_trees)))
+    stats = ErrorStats()
+    for gold, pred in zip(gold_trees, pred_trees):
+        analyze_pair(gold, pred, stats)
+    return stats
+
+def mirror_edit(edit):
+    """
+    The same edit for a reversed tree, with left and right swapped
+    """
+    return (edit[0], edit[1], edit[3], edit[2]) + tuple(edit[4:])
+
+def usable_edits(model, edits):
+    """
+    Keep the edits the contrastive loss would also keep: no root parents, binary labels the model knows
+    """
+    return [edit for edit in edits
+            if edit[0] not in model.root_labels and (edit[1],) in model.constituent_open_map]
+
+def flip_cosines(model, trees, edits, max_flips_per_tree, batch_size, rng):
+    """
+    Return the cosine between the gold and corrupted constituent for flips of each tree
+
+    For each tree, up to max_flips_per_tree of the flips which edits
+    allow are used, chosen at random.  The trees and edits have to be in
+    the orientation of the model, so reversed if the model is reversed.
+    The constituents are composed the same way as in contrastive_loss,
+    but with the dropout turned off.
+    """
+    items = []
+    for tree in trees:
+        flips = tree.missing_node_flips(edits)
+        if len(flips) > max_flips_per_tree:
+            flips = rng.sample(flips, max_flips_per_tree)
+        items.extend((tree, flip) for flip in flips)
+
+    model.eval()
+    cosines = []
+    with torch.no_grad():
+        for start in range(0, len(items), batch_size):
+            batch = items[start:start+batch_size]
+            batch_trees = list({id(tree): tree for tree, _ in batch}.values())
+            word_queues = model.initial_word_queues([list(tree.yield_preterminals()) for tree in batch_trees])
+            queue_map = {id(tree): queue for tree, queue in zip(batch_trees, word_queues)}
+
+            queues = []
+            gold_subtrees = []
+            corrupted_subtrees = []
+            offsets = []
+            for tree, flip in batch:
+                corrupted = tree.apply_missing_node_flip(flip)
+                path = model.step_path(tree, flip.path)
+                queues.append(queue_map[id(tree)])
+                gold_subtrees.append(tree.follow_path(path))
+                corrupted_subtrees.append(corrupted.follow_path(path))
+                offsets.append(parser_training.words_before_path(tree, path))
+
+            composed = model.compose_subtrees(queues + queues, gold_subtrees + corrupted_subtrees, offsets + offsets)
+            composed = torch.stack([x.tree_hx.reshape(-1) for x in composed])
+            gold, corrupted = composed[:len(batch)], composed[len(batch):]
+            cosines.extend(torch.nn.functional.cosine_similarity(gold, corrupted, dim=1).tolist())
+    return cosines
+
+def format_table(header, rows):
+    lines = ["| " + " | ".join(header) + " |",
+             "|" + "|".join("-" * (len(x) + 2) for x in header) + "|"]
+    for row in rows:
+        lines.append("| " + " | ".join(str(x) for x in row) + " |")
+    return "\n".join(lines)
+
+def percent(numerator, denominator):
+    return "%.1f%%" % (100.0 * numerator / denominator) if denominator else "-"
+
+def most_common(counter, num_labels):
+    return ", ".join("%s %d" % (label, count) for label, count in counter.most_common(num_labels))
+
+def report_errors(stats, num_labels, num_patterns):
+    sections = []
+
+    precision = stats.matched_brackets / stats.pred_brackets if stats.pred_brackets else 0.0
+    recall = stats.matched_brackets / stats.gold_brackets if stats.gold_brackets else 0.0
+    f1 = 2 * precision * recall / (precision + recall) if precision + recall > 0 else 0.0
+    rows = [("trees", stats.trees),
+            ("trees exactly correct", "%d (%s)" % (stats.trees_correct, percent(stats.trees_correct, stats.trees))),
+            ("tag accuracy", percent(stats.tags_correct, stats.tags)),
+            ("gold brackets", stats.gold_brackets),
+            ("predicted brackets", stats.pred_brackets),
+            ("matched brackets", stats.matched_brackets),
+            ("precision", "%.4f" % precision),
+            ("recall", "%.4f" % recall),
+            ("F1", "%.4f" % f1)]
+    sections.append("## Brackets\n\n" + format_table(("", "value"), rows))
+
+    for side, description in (("missing", "Missing brackets: in the gold trees, not the predicted trees"),
+                              ("extra", "Extra brackets: in the predicted trees, not the gold trees")):
+        total = sum(stats.categories[side].values())
+        rows = [(category, stats.categories[side][category], percent(stats.categories[side][category], total),
+                 most_common(stats.labels[side][category], num_labels))
+                for category in CATEGORIES]
+        rows.append(("total", total, "", ""))
+        sections.append("## %s\n\n" % description + format_table(("category", "count", "share", "most common labels"), rows))
+
+    rows = [(gold_label, pred_label, count) for (gold_label, pred_label), count in stats.label_errors.most_common(num_patterns)]
+    sections.append("## Most common label errors\n\n" + format_table(("gold", "predicted", "count"), rows))
+
+    rows = [(parent, binary, left, right, "missing" if should_nest else "extra", count)
+            for (parent, binary, left, right, should_nest), count in stats.single_nodes.most_common(num_patterns)]
+    sections.append("## Most common single node errors\n\n" + format_table(("parent", "node", "left", "right", "node is", "count"), rows))
+
+    total = sum(stats.first_errors.values())
+    rows = [(name, count, percent(count, total)) for name, count in stats.first_errors.most_common()]
+    sections.append("## First error in the IN_ORDER transitions of each tree\n\n" + format_table(("first error", "trees", "share"), rows))
+
+    return "\n\n".join(sections)
+
+def report_cosines(results, margins):
+    header = ("flips", "count", "mean", "10%", "50%", "90%") + tuple("below %g" % margin for margin in margins)
+    rows = []
+    for name, cosines in results:
+        if len(cosines) == 0:
+            rows.append((name, 0) + ("-",) * (len(header) - 2))
+            continue
+        cosines = np.array(cosines)
+        quantiles = np.quantile(cosines, [0.1, 0.5, 0.9])
+        rows.append((name, len(cosines), "%.3f" % cosines.mean()) +
+                    tuple("%.3f" % x for x in quantiles) +
+                    tuple(percent((cosines < margin).sum(), len(cosines)) for margin in margins))
+    return "## Cosine of gold and corrupted constituents\n\n" + format_table(header, rows)
+
+def load_model(args):
+    load_args = {'device': args.device}
+    for key in ('wordvec_pretrain_file', 'charlm_forward_file', 'charlm_backward_file'):
+        if getattr(args, key) is not None:
+            load_args[key] = getattr(args, key)
+    trainer = Trainer.load(args.model, args=load_args, foundation_cache=FoundationCache())
+    return trainer.model
+
+def parse_args(args=None):
+    parser = argparse.ArgumentParser(description="Break down the errors of a constituency parser on a treebank")
+    parser.add_argument('gold_file', help='The gold trees, such as the .orig.mrg from --mode predict')
+    parser.add_argument('pred_file', help='The predicted trees, in the same order, such as the .pred.mrg from --mode predict')
+    parser.add_argument('--num_labels', type=int, default=5, help='How many labels to list for each error category')
+    parser.add_argument('--num_patterns', type=int, default=20, help='How many label errors and single node errors to list')
+
+    parser.add_argument('--model', default=None, help='A parser model, to compare the cosines of gold and corrupted constituents')
+    parser.add_argument('--train_file', default=None, help='The training trees, for the binary node patterns the contrastive loss uses')
+    parser.add_argument('--min_count', type=int, default=5, help='How many times a binary node pattern of the training trees must occur, as in --contrastive_min_count')
+    parser.add_argument('--max_flips_per_tree', type=int, default=5, help='How many flips to use at most for each tree')
+    parser.add_argument('--margins', type=float, nargs='+', default=[0.5, 0.0], help='Report the share of cosines below each of these')
+    parser.add_argument('--batch_size', type=int, default=100, help='How many flips to compose at once')
+    parser.add_argument('--seed', type=int, default=1234, help='Random seed for choosing the flips')
+    parser.add_argument('--device', default='cuda' if torch.cuda.is_available() else 'cpu', help='Device for the model')
+    parser.add_argument('--wordvec_pretrain_file', default=None, help='Override the pretrain file saved with the model')
+    parser.add_argument('--charlm_forward_file', default=None, help='Override the forward charlm saved with the model')
+    parser.add_argument('--charlm_backward_file', default=None, help='Override the backward charlm saved with the model')
+    return parser.parse_args(args)
+
+def main(args=None):
+    args = parse_args(args)
+
+    gold_trees = tree_reader.read_treebank(args.gold_file)
+    pred_trees = tree_reader.read_treebank(args.pred_file)
+    stats = analyze_treebank(gold_trees, pred_trees)
+    print(report_errors(stats, args.num_labels, args.num_patterns))
+
+    if args.model is None:
+        return
+
+    model = load_model(args)
+    rng = random.Random(args.seed)
+    if model.reverse_sentence:
+        flip_trees = [tree.reverse() for tree in gold_trees]
+    else:
+        flip_trees = gold_trees
+
+    results = []
+    if args.train_file is not None:
+        train_trees = tree_reader.read_treebank(args.train_file)
+        train_edits = parser_training.build_contrastive_edits(model, train_trees, {'contrastive_weight': 1.0, 'contrastive_min_count': args.min_count})
+        if train_edits is None:
+            train_edits = Tree.prepare_flip_edits([])
+        results.append(("training binary nodes", flip_cosines(model, flip_trees, train_edits, args.max_flips_per_tree, args.batch_size, rng)))
+
+    error_edits = list(stats.single_nodes.keys())
+    if model.reverse_sentence:
+        error_edits = [mirror_edit(edit) for edit in error_edits]
+    error_edits = Tree.prepare_flip_edits(usable_edits(model, error_edits))
+    results.append(("single node errors", flip_cosines(model, flip_trees, error_edits, args.max_flips_per_tree, args.batch_size, rng)))
+
+    print()
+    print(report_cosines(results, args.margins))
+
+if __name__ == '__main__':
+    main()
