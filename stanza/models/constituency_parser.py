@@ -1051,11 +1051,15 @@ def build_model_filename(args):
     if args['max_label_composition'] != 'none':
         composition = composition + args['max_label_composition']
 
-    # weight, margin, and min count of the contrastive loss, such as ctr1m0.5c5
+    # weights, margin, and min count of the contrastive losses, such as
+    # ctr1m0.5c5, rel1m0.5c5 for only the relabel loss, or ctr1rel1m0.5c5 for both
+    contrastive = ""
     if args['contrastive_weight'] > 0:
-        contrastive = "ctr%gm%gc%d" % (args['contrastive_weight'], args['contrastive_margin'], args['contrastive_min_count'])
-    else:
-        contrastive = ""
+        contrastive += "ctr%g" % args['contrastive_weight']
+    if args['contrastive_relabel_weight'] > 0:
+        contrastive += "rel%g" % args['contrastive_relabel_weight']
+    if contrastive:
+        contrastive += "m%gc%d" % (args['contrastive_margin'], args['contrastive_min_count'])
 
     model_save_file = args['save_name'].format(shorthand=args['shorthand'],
                                                oracle_level=args['oracle_level'],

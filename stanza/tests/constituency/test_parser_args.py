@@ -75,7 +75,7 @@ def test_save_name_composition():
 
 def test_save_name_contrastive():
     """
-    {contrastive} in the save_name has the weight, margin, and min count, or is empty if the loss is off
+    {contrastive} in the save_name has the weights, margin, and min count, or is empty if the losses are off
     """
     save_name = ['--save_name', '{shorthand}_{contrastive}_constituency.pt', '--shorthand', 'id_icon', '--save_dir', 'saved_models']
     args = parse(*save_name)
@@ -90,6 +90,12 @@ def test_save_name_contrastive():
     # the margin and count alone do not turn the loss on
     args = parse(*save_name, '--contrastive_margin', '0.7')
     assert constituency_parser.build_model_filename(args) == os.path.join('saved_models', 'id_icon_constituency.pt')
+
+    # the relabel loss alone, and both losses
+    args = parse(*save_name, '--contrastive_relabel_weight', '1.0')
+    assert constituency_parser.build_model_filename(args) == os.path.join('saved_models', 'id_icon_rel1m0.5c5_constituency.pt')
+    args = parse(*save_name, '--contrastive_weight', '3.0', '--contrastive_relabel_weight', '1.0')
+    assert constituency_parser.build_model_filename(args) == os.path.join('saved_models', 'id_icon_ctr3rel1m0.5c5_constituency.pt')
 
 def test_save_name_extension():
     """
