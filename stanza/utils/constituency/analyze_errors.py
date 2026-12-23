@@ -36,7 +36,10 @@ not the same, as EvalB has its own rules for punctuation and some
 labels, so the F1 here will differ a little from the official score.
 
 The first error of each tree in the IN_ORDER transition sequence is
-also counted, using error_analysis_in_order.
+also counted, using error_analysis_in_order.  As many first errors are
+UNKNOWN to that analysis, the first transitions which differ are also
+counted by kind, such as closing a constituent too early or opening a
+constituent the gold tree does not have.
 
 With --model, the script also loads the parser and measures how
 similar the composed embeddings of the gold and the corrupted
@@ -96,6 +99,11 @@ class ErrorStats:
         # should_nest is True if the node was missing, the same as single_missing_node_errors
         self.single_nodes = Counter()
         self.first_errors = Counter()
+        # the kind of the first divergence of each tree with an error,
+        # its labels, and how many of each were UNKNOWN first errors
+        self.divergences = Counter()
+        self.divergence_labels = defaultdict(Counter)
+        self.unknown_divergences = Counter()
 
 def collect_brackets(tree):
     """
@@ -217,10 +225,18 @@ def analyze_pair(gold, pred, stats):
         stats.trees_correct += 1
 
     try:
-        stats.first_errors[error_analysis_in_order.analyze_tree(gold, pred).name] += 1
+        first_error = error_analysis_in_order.analyze_tree(gold, pred).name
     except (IndexError, ValueError):
         # the first error analysis has some cases it cannot handle
-        stats.first_errors["ANALYSIS FAILED"] += 1
+        first_error = "ANALYSIS FAILED"
+    stats.first_errors[first_error] += 1
+
+    divergence = error_analysis_in_order.first_divergence(gold, pred)
+    if divergence is not None:
+        stats.divergences[divergence.kind.name] += 1
+        stats.divergence_labels[divergence.kind.name][divergence.label] += 1
+        if first_error == "UNKNOWN":
+            stats.unknown_divergences[divergence.kind.name] += 1
 
     # brackets over the same span with different labels are label errors
     missing_by_span = defaultdict(list)
@@ -376,6 +392,14 @@ def report_errors(stats, num_labels, num_patterns):
     total = sum(stats.first_errors.values())
     rows = [(name, count, percent(count, total)) for name, count in stats.first_errors.most_common()]
     sections.append("## First error in the IN_ORDER transitions of each tree\n\n" + format_table(("first error", "trees", "share"), rows))
+
+    total = sum(stats.divergences.values())
+    rows = [(name, count, percent(count, total), stats.unknown_divergences[name], most_common(stats.divergence_labels[name], num_labels))
+            for name, count in stats.divergences.most_common()]
+    sections.append("## First transitions which differ, for each tree with an error\n\n" +
+                    "The labels are the open constituent for errors closing or not closing,\n" +
+                    "the label opened or not opened for errors opening, and gold->predicted for wrong labels.\n\n" +
+                    format_table(("first divergence", "trees", "share", "first error UNKNOWN", "most common labels"), rows))
 
     return "\n\n".join(sections)
 

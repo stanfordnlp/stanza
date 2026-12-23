@@ -6,6 +6,7 @@ Analyzes the first error created in the parser
 TODO: there are more errors to analyze, and see below for a case where attachment is misidentified as bracket
 """
 
+from collections import namedtuple
 from enum import Enum
 
 from stanza.models.constituency.dynamic_oracle import advance_past_constituents
@@ -25,6 +26,84 @@ class FirstError(Enum):
     EXTRA_BRACKET_CASCADE       = 10
     MISSING_BRACKET_NO_CASCADE  = 11
     MISSING_BRACKET_CASCADE     = 12
+
+class Divergence(Enum):
+    """
+    The kinds of the first transitions which differ between the gold and predicted IN_ORDER sequences
+
+    Unlike FirstError, every tree with an error has one of these.
+    The names describe what the predicted sequence did:
+      CLOSED_TOO_EARLY:           gold Shift, predicted Close
+      CLOSED_TOO_LATE:            gold Close, predicted Shift
+      EXTRA_OPEN:                 gold Shift, predicted Open
+      MISSING_OPEN:               gold Open, predicted Shift
+      CLOSED_INSTEAD_OF_OPENING:  gold Open, predicted Close
+      OPENED_INSTEAD_OF_CLOSING:  gold Close, predicted Open
+      WRONG_OPEN_LABEL:           gold Open, predicted Open with a different label
+    """
+    CLOSED_TOO_EARLY          = 1
+    CLOSED_TOO_LATE           = 2
+    EXTRA_OPEN                = 3
+    MISSING_OPEN              = 4
+    CLOSED_INSTEAD_OF_OPENING = 5
+    OPENED_INSTEAD_OF_CLOSING = 6
+    WRONG_OPEN_LABEL          = 7
+
+# the kind of the first divergence, and a label describing it:
+#   for a divergence where something was closed or should have been
+#   closed, the label of the open constituent at that point
+#   for EXTRA_OPEN, the predicted label
+#   for MISSING_OPEN and CLOSED_INSTEAD_OF_OPENING, the gold label
+#   for WRONG_OPEN_LABEL, "gold->predicted"
+# position is the index of the transition in the sequences
+FirstDivergence = namedtuple('FirstDivergence', ['kind', 'label', 'position'])
+
+DIVERGENCE_KINDS = {
+    (Shift, CloseConstituent):           Divergence.CLOSED_TOO_EARLY,
+    (CloseConstituent, Shift):           Divergence.CLOSED_TOO_LATE,
+    (Shift, OpenConstituent):            Divergence.EXTRA_OPEN,
+    (OpenConstituent, Shift):            Divergence.MISSING_OPEN,
+    (OpenConstituent, CloseConstituent): Divergence.CLOSED_INSTEAD_OF_OPENING,
+    (CloseConstituent, OpenConstituent): Divergence.OPENED_INSTEAD_OF_CLOSING,
+    (OpenConstituent, OpenConstituent):  Divergence.WRONG_OPEN_LABEL,
+}
+
+def open_label(transition):
+    return "+".join(transition.label)
+
+def first_divergence(gold_tree, pred_tree):
+    """
+    Return the FirstDivergence of the IN_ORDER sequences of the two trees, or None if they are the same
+
+    The tags are not compared, as the IN_ORDER transitions do not include them.
+    """
+    gold_sequence = build_sequence(gold_tree, TransitionScheme.IN_ORDER)
+    pred_sequence = build_sequence(pred_tree, TransitionScheme.IN_ORDER)
+
+    # the labels of the constituents opened and not yet closed in the shared prefix
+    open_labels = []
+    for idx, (gold_trans, pred_trans) in enumerate(zip(gold_sequence, pred_sequence)):
+        if gold_trans != pred_trans:
+            break
+        if isinstance(gold_trans, OpenConstituent):
+            open_labels.append(open_label(gold_trans))
+        elif isinstance(gold_trans, CloseConstituent):
+            open_labels.pop()
+    else:
+        return None
+
+    kind = DIVERGENCE_KINDS.get((type(gold_trans), type(pred_trans)))
+    if kind is None:
+        raise ValueError("Unexpected first divergence between %s and %s" % (gold_trans, pred_trans))
+    if kind is Divergence.EXTRA_OPEN:
+        label = open_label(pred_trans)
+    elif kind in (Divergence.MISSING_OPEN, Divergence.CLOSED_INSTEAD_OF_OPENING):
+        label = open_label(gold_trans)
+    elif kind is Divergence.WRONG_OPEN_LABEL:
+        label = "%s->%s" % (open_label(gold_trans), open_label(pred_trans))
+    else:
+        label = open_labels[-1] if open_labels else ""
+    return FirstDivergence(kind, label, idx)
 
 def advance_past_unaries(sequence, idx):
     while idx + 2 < len(sequence) and isinstance(sequence[idx+1], OpenConstituent) and isinstance(sequence[idx+2], CloseConstituent):

@@ -110,6 +110,41 @@ def test_report():
     assert "| single node | 1 | 100.0% | NP 1 |" in report
     assert "| VP | NP | NP | PP | missing | 1 |" in report
 
+def test_first_divergence():
+    stats = analyze(CORRECT_ATTACH, WRONG_ATTACH)
+    assert stats.divergences == {"MISSING_OPEN": 1}
+    assert stats.divergence_labels["MISSING_OPEN"] == {"NP": 1}
+
+    stats = analyze(WRONG_ATTACH, CORRECT_ATTACH)
+    assert stats.divergences == {"EXTRA_OPEN": 1}
+
+    stats = analyze(CORRECT_ATTACH, CORRECT_ATTACH)
+    assert stats.divergences == {}
+
+def test_first_divergence_kinds():
+    """
+    Each kind of divergence, with its label
+    """
+    from stanza.models.constituency.error_analysis_in_order import first_divergence, Divergence
+    def divergence(gold, pred):
+        result = first_divergence(tree_reader.read_trees(gold)[0], tree_reader.read_trees(pred)[0])
+        return result.kind, result.label
+
+    # the predicted NP ends after "the", the gold NP after "dog"
+    gold = "(ROOT (S (NP (DT the) (NN dog)) (VP (VBZ barks))))"
+    pred = "(ROOT (S (NP (DT the)) (VP (NN dog) (VBZ barks))))"
+    assert divergence(gold, pred) == (Divergence.CLOSED_TOO_EARLY, "NP")
+    assert divergence(pred, gold) == (Divergence.CLOSED_TOO_LATE, "NP")
+
+    # the label of the VP is wrong
+    pred = "(ROOT (S (NP (DT the) (NN dog)) (ADJP (VBZ barks))))"
+    assert divergence(gold, pred) == (Divergence.WRONG_OPEN_LABEL, "VP->ADJP")
+
+def test_report_divergence():
+    stats = analyze(CORRECT_ATTACH, WRONG_ATTACH)
+    report = analyze_errors.report_errors(stats, 5, 20)
+    assert "| MISSING_OPEN | 1 | 100.0% | 0 | NP 1 |" in report
+
 def test_mirror_edit():
     assert analyze_errors.mirror_edit(("VP", "NP", "NP", "PP")) == ("VP", "NP", "PP", "NP")
     assert analyze_errors.mirror_edit(("VP", "NP", "NP", "PP", True)) == ("VP", "NP", "PP", "NP", True)
