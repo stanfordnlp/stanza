@@ -271,6 +271,89 @@ def test_unary_scheme_compositions(pretrain_file, scheme, composition):
     built = sorted(str(state.get_tree(model)) for state in states)
     assert built == sorted(str(tree) for tree in trees)
 
+def compose_two_labels(model, labels):
+    """
+    Compose the same two children under each of the labels, returning the hx of each new constituent
+    """
+    from collections import namedtuple
+    from stanza.models.constituency.lstm_model import Constituent
+    from stanza.models.constituency.parse_tree import Tree
+    StackNode = namedtuple("StackNode", ['value'])
+    hx = torch.randn(2, 1, model.hidden_size, device=next(model.parameters()).device)
+    children = [StackNode(Constituent(Tree("NN", Tree("word%d" % idx)), hx[idx], None)) for idx in range(2)]
+    constituents = model.build_constituents(labels, [children for _ in labels])
+    return [x.tree_hx for x in constituents], children
+
+@pytest.mark.parametrize("label_composition", ["bias", "film"])
+def test_max_label_composition(pretrain_file, label_composition):
+    """
+    The label vectors start at 0, so the model starts the same as MAX, then the label changes the result
+    """
+    model = build_model(pretrain_file, '--constituency_composition', 'MAX', '--max_label_composition', label_composition)
+    model.eval()
+    assert model.max_label_shift.weight.abs().sum() == 0
+    if label_composition == 'film':
+        assert model.max_label_scale.weight.abs().sum() == 0
+    else:
+        assert not hasattr(model, 'max_label_scale')
+
+    labels = [('NP',), ('VP',)]
+    with torch.no_grad():
+        (np_hx, vp_hx), children = compose_two_labels(model, labels)
+        expected = model.nonlinearity(model.reduce_linear(torch.max(children[0].value.tree_hx, children[1].value.tree_hx)))
+    assert torch.allclose(np_hx, expected.squeeze(0), atol=1e-6)
+    assert torch.allclose(np_hx, vp_hx)
+
+    with torch.no_grad():
+        nn.init.normal_(model.max_label_shift.weight)
+        if label_composition == 'film':
+            nn.init.normal_(model.max_label_scale.weight)
+        (np_hx, vp_hx), _ = compose_two_labels(model, labels)
+    assert not torch.allclose(np_hx, vp_hx)
+
+def test_max_label_composition_backward(pretrain_file):
+    """
+    The label vectors get gradients for the labels which were used
+    """
+    model = build_model(pretrain_file, '--constituency_composition', 'MAX', '--max_label_composition', 'film')
+    model.train()
+    hxs, _ = compose_two_labels(model, [('NP',), ('NP',)])
+    sum(x.sum() for x in hxs).backward()
+    np_idx = model.constituent_open_map[('NP',)]
+    vp_idx = model.constituent_open_map[('VP',)]
+    assert model.max_label_shift.weight.grad[np_idx].abs().sum() > 0
+    assert model.max_label_shift.weight.grad[vp_idx].abs().sum() == 0
+    # the scale multiplies reduce_linear's output, which is not 0
+    assert model.max_label_scale.weight.grad[np_idx].abs().sum() > 0
+
+def test_max_label_composition_other_composition(pretrain_file):
+    with pytest.raises(ValueError):
+        build_model(pretrain_file, '--constituency_composition', 'BILSTM', '--max_label_composition', 'bias')
+
+def test_max_label_composition_none(pretrain_file):
+    """
+    Plain MAX has no label vectors
+    """
+    model = build_model(pretrain_file, '--constituency_composition', 'MAX')
+    assert model.max_label_composition == 'none'
+    assert not hasattr(model, 'max_label_shift')
+    assert not hasattr(model, 'max_label_scale')
+
+def test_max_label_composition_save_load(pretrain_file, tmp_path):
+    """
+    The label vectors are saved, and the loaded model keeps its own setting
+    """
+    trainer = build_trainer(pretrain_file, '--no_multistage', '--constituency_composition', 'MAX', '--max_label_composition', 'film')
+    with torch.no_grad():
+        nn.init.normal_(trainer.model.max_label_shift.weight)
+        nn.init.normal_(trainer.model.max_label_scale.weight)
+    save_name = str(tmp_path / "film.pt")
+    trainer.save(save_name)
+    loaded = Trainer.load(save_name, args={'device': trainer.device, 'max_label_composition': 'none'})
+    assert loaded.model.max_label_composition == 'film'
+    assert torch.allclose(loaded.model.max_label_shift.weight, trainer.model.max_label_shift.weight)
+    assert torch.allclose(loaded.model.max_label_scale.weight, trainer.model.max_label_scale.weight)
+
 def test_forward_key_position(pretrain_file):
     """
     Test KEY and UNTIED_KEY either with or without reduce_position
