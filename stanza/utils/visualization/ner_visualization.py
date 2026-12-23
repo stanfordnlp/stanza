@@ -36,11 +36,10 @@ def visualize_ner_doc(doc, language, select=None, colors=None):
         sentences = reversed(doc.sentences)
         # adjust colors to be in LTR flipped format due to the RLO unicode char flipping words
         if colors:
-            for color in visualization_colors:
-                if RTL_OVERRIDE not in color:
-                    clr_val = visualization_colors[color]
-                    visualization_colors.pop(color)
-                    visualization_colors[RTL_OVERRIDE + color[::-1]] = clr_val
+            visualization_colors = {
+                (RTL_OVERRIDE + color[::-1] if RTL_OVERRIDE not in color else color): clr_val
+                for color, clr_val in visualization_colors.items()
+            }
     for sentence in sentences:
         words, display_ents, already_found = [], [], False
         # initialize doc object with words first
