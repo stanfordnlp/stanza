@@ -1,4 +1,4 @@
-from collections import Counter, namedtuple
+from collections import Counter, defaultdict, namedtuple
 import copy
 import logging
 import math
@@ -38,7 +38,7 @@ tqdm = get_tqdm(tlogger)
 
 TrainItem = namedtuple("TrainItem", ['tree', 'gold_sequence', 'preterminals'])
 
-class EpochStats(namedtuple("EpochStats", ['epoch_loss', 'transitions_correct', 'transitions_incorrect', 'repairs_used', 'fake_transitions_used', 'nans', 'contrastive_loss'], defaults=[0.0])):
+class EpochStats(namedtuple("EpochStats", ['epoch_loss', 'transitions_correct', 'transitions_incorrect', 'repairs_used', 'fake_transitions_used', 'nans', 'contrastive_loss', 'relabel_loss'], defaults=[0.0, 0.0])):
     def __add__(self, other):
         transitions_correct = self.transitions_correct + other.transitions_correct
         transitions_incorrect = self.transitions_incorrect + other.transitions_incorrect
@@ -47,7 +47,8 @@ class EpochStats(namedtuple("EpochStats", ['epoch_loss', 'transitions_correct', 
         epoch_loss = self.epoch_loss + other.epoch_loss
         nans = self.nans + other.nans
         contrastive_loss = self.contrastive_loss + other.contrastive_loss
-        return EpochStats(epoch_loss, transitions_correct, transitions_incorrect, repairs_used, fake_transitions_used, nans, contrastive_loss)
+        relabel_loss = self.relabel_loss + other.relabel_loss
+        return EpochStats(epoch_loss, transitions_correct, transitions_incorrect, repairs_used, fake_transitions_used, nans, contrastive_loss, relabel_loss)
 
 def evaluate(args, model_file, retag_pipeline):
     """
@@ -322,6 +323,44 @@ def build_contrastive_edits(model, train_trees, args):
         return None
     return Tree.prepare_flip_edits(edits)
 
+def build_contrastive_relabels(model, train_trees, args):
+    """
+    Collect the labels each node can be changed to for the relabel contrastive loss
+
+    Returns a map from (label, first child label) to the other labels
+    which occur after that first child at least --contrastive_min_count
+    times, or None if the relabel loss is turned off.
+
+    The labels are counted on the trees as the model sees them, so
+    reversed if the model is reversed.  Root labels are never used.
+    """
+    if args.get('contrastive_relabel_weight', 0.0) <= 0:
+        return None
+    if model.transition_scheme not in (TransitionScheme.IN_ORDER, TransitionScheme.TOP_DOWN):
+        raise ValueError("--contrastive_relabel_weight only works with the IN_ORDER and TOP_DOWN transition schemes, not %s" % model.transition_scheme.name)
+    if not model.composition_uses_label():
+        raise ValueError("--contrastive_relabel_weight needs a composition which uses the label, such as --max_label_composition film with MAX composition.  Otherwise the relabeled constituents compose to the same vector")
+    counts = Counter()
+    for tree in train_trees:
+        if model.reverse_sentence:
+            tree = tree.reverse()
+        tree.count_first_child_labels(counts)
+    labels_after = defaultdict(set)
+    for (label, first_child), count in counts.items():
+        if (count >= args['contrastive_min_count'] and
+            label not in model.root_labels and
+            (label,) in model.constituent_open_map):
+            labels_after[first_child].add(label)
+    relabels = {}
+    for (label, first_child) in counts:
+        others = sorted(labels_after[first_child] - {label})
+        if others:
+            relabels[(label, first_child)] = others
+    tlogger.info("Using %d (label, first child) patterns with other labels for the relabel contrastive loss", len(relabels))
+    if len(relabels) == 0:
+        return None
+    return relabels
+
 def words_before_path(tree, path):
     """
     Count the words before the node at the end of path
@@ -350,10 +389,7 @@ def contrastive_loss(model, training_batch, word_queues, contrastive_edits, args
 
     Returns None if none of the trees could be flipped
     """
-    subtrees = []
-    corrupted_subtrees = []
-    queues = []
-    offsets = []
+    pairs = []
     for item, word_queue in zip(training_batch, word_queues):
         tree = item.tree.reverse() if model.reverse_sentence else item.tree
         flips = tree.missing_node_flips(contrastive_edits)
@@ -362,19 +398,55 @@ def contrastive_loss(model, training_batch, word_queues, contrastive_edits, args
         flip = random.choice(flips)
         corrupted = tree.apply_missing_node_flip(flip)
         path = model.step_path(tree, flip.path)
-        subtrees.append(tree.follow_path(path))
-        corrupted_subtrees.append(corrupted.follow_path(path))
-        queues.append(word_queue)
-        offsets.append(words_before_path(tree, path))
+        pairs.append((word_queue, tree.follow_path(path), corrupted.follow_path(path), words_before_path(tree, path)))
+    return hinge_loss(model, pairs, args['contrastive_weight'], args['contrastive_margin'])
 
-    if len(subtrees) == 0:
+def relabel_contrastive_loss(model, training_batch, word_queues, contrastive_relabels, args):
+    """
+    Push apart the embeddings of gold constituents and relabeled versions of them
+
+    For each tree in the batch, one random node is relabeled using
+    contrastive_relabels.  The node is composed with its gold label
+    and with the new label, and the loss is
+      weight * max(0, cos(gold, relabeled) - margin)
+    summed over the trees which had a node to relabel.
+
+    See the comment on --contrastive_relabel_weight in constituency_parser.py
+
+    Returns None if none of the trees could be relabeled
+    """
+    pairs = []
+    for item, word_queue in zip(training_batch, word_queues):
+        tree = item.tree.reverse() if model.reverse_sentence else item.tree
+        flips = tree.relabel_flips(contrastive_relabels)
+        if len(flips) == 0:
+            continue
+        flip = random.choice(flips)
+        relabeled = tree.apply_relabel_flip(flip)
+        pairs.append((word_queue, tree.follow_path(flip.path), relabeled.follow_path(flip.path), words_before_path(tree, flip.path)))
+    return hinge_loss(model, pairs, args['contrastive_relabel_weight'], args['contrastive_margin'])
+
+def hinge_loss(model, pairs, weight, margin):
+    """
+    weight * max(0, cos(gold, corrupted) - margin), summed over the pairs
+
+    Each pair is (word queue, gold subtree, corrupted subtree, position
+    of the first word of the subtrees).  Both subtrees are composed with
+    compose_subtrees.
+
+    Returns None if there are no pairs
+    """
+    if len(pairs) == 0:
         return None
-
+    queues = [pair[0] for pair in pairs]
+    subtrees = [pair[1] for pair in pairs]
+    corrupted_subtrees = [pair[2] for pair in pairs]
+    offsets = [pair[3] for pair in pairs]
     composed = model.compose_subtrees(queues + queues, subtrees + corrupted_subtrees, offsets + offsets)
     composed = torch.stack([x.tree_hx.reshape(-1) for x in composed])
-    gold, corrupted = composed[:len(subtrees)], composed[len(subtrees):]
+    gold, corrupted = composed[:len(pairs)], composed[len(pairs):]
     similarity = torch.nn.functional.cosine_similarity(gold, corrupted, dim=1)
-    return args['contrastive_weight'] * torch.relu(similarity - args['contrastive_margin']).sum()
+    return weight * torch.relu(similarity - margin).sum()
 
 def compose_train_data(trees, sequences):
     preterminal_lists = [[Tree(label=preterminal.label, children=Tree(label=preterminal.children[0].label))
@@ -513,6 +585,7 @@ def iterate_training(args, trainer, train_trees, train_sequences, transitions, d
     train_data = compose_train_data(train_trees, train_sequences)
     silver_data = compose_train_data(silver_trees, silver_sequences)
     contrastive_edits = build_contrastive_edits(trainer.model, train_trees, args)
+    contrastive_relabels = build_contrastive_relabels(trainer.model, train_trees, args)
 
     if not args['epoch_size']:
         args['epoch_size'] = len(train_data)
@@ -567,7 +640,7 @@ def iterate_training(args, trainer, train_trees, train_sequences, transitions, d
         epoch_data = epoch_data + epoch_silver_data
         epoch_data.sort(key=lambda x: len(x[1]))
 
-        epoch_stats = train_model_one_epoch(trainer.epochs_trained, trainer, transition_tensors, process_outputs, model_loss_function, epoch_data, oracle, args, contrastive_edits)
+        epoch_stats = train_model_one_epoch(trainer.epochs_trained, trainer, transition_tensors, process_outputs, model_loss_function, epoch_data, oracle, args, contrastive_edits, contrastive_relabels)
 
         # print statistics
         # by now we've forgotten about the original tags on the trees,
@@ -596,6 +669,8 @@ def iterate_training(args, trainer, train_trees, train_sequences, transitions, d
             tlogger.info("Fake transitions used: %d", epoch_stats.fake_transitions_used)
         if contrastive_edits is not None:
             tlogger.info("Contrastive loss for epoch: %.5f", epoch_stats.contrastive_loss)
+        if contrastive_relabels is not None:
+            tlogger.info("Contrastive relabel loss for epoch: %.5f", epoch_stats.relabel_loss)
 
         stats_log_lines = [
             "Epoch %d finished" % trainer.epochs_trained,
@@ -699,7 +774,7 @@ def iterate_training(args, trainer, train_trees, train_sequences, transitions, d
 
     return trainer
 
-def train_model_one_epoch(epoch, trainer, transition_tensors, process_outputs, model_loss_function, epoch_data, oracle, args, contrastive_edits=None):
+def train_model_one_epoch(epoch, trainer, transition_tensors, process_outputs, model_loss_function, epoch_data, oracle, args, contrastive_edits=None, contrastive_relabels=None):
     interval_starts = list(range(0, len(epoch_data), args['train_batch_size']))
     random.shuffle(interval_starts)
 
@@ -709,7 +784,7 @@ def train_model_one_epoch(epoch, trainer, transition_tensors, process_outputs, m
 
     for batch_idx, interval_start in enumerate(tqdm(interval_starts, postfix="Epoch %d" % epoch)):
         batch = epoch_data[interval_start:interval_start+args['train_batch_size']]
-        batch_stats = train_model_one_batch(epoch, batch_idx, trainer.model, batch, transition_tensors, process_outputs, model_loss_function, oracle, args, contrastive_edits)
+        batch_stats = train_model_one_batch(epoch, batch_idx, trainer.model, batch, transition_tensors, process_outputs, model_loss_function, oracle, args, contrastive_edits, contrastive_relabels)
         trainer.batches_trained += 1
 
         # Early in the training, some trees will be degenerate in a
@@ -724,7 +799,7 @@ def train_model_one_epoch(epoch, trainer, transition_tensors, process_outputs, m
 
     return epoch_stats
 
-def train_model_one_batch(epoch, batch_idx, model, training_batch, transition_tensors, process_outputs, model_loss_function, oracle, args, contrastive_edits=None):
+def train_model_one_batch(epoch, batch_idx, model, training_batch, transition_tensors, process_outputs, model_loss_function, oracle, args, contrastive_edits=None, contrastive_relabels=None):
     """
     Train the model for one batch
 
@@ -829,6 +904,12 @@ def train_model_one_batch(epoch, batch_idx, model, training_batch, transition_te
         if contrastive is not None:
             batch_contrastive_loss = contrastive.item()
             tree_loss = tree_loss + contrastive
+    batch_relabel_loss = 0.0
+    if contrastive_relabels is not None:
+        relabel = relabel_contrastive_loss(model, training_batch, word_queues, contrastive_relabels, args)
+        if relabel is not None:
+            batch_relabel_loss = relabel.item()
+            tree_loss = tree_loss + relabel
     tree_loss.backward()
     if args['watch_regex']:
         matched = False
@@ -852,7 +933,7 @@ def train_model_one_batch(epoch, batch_idx, model, training_batch, transition_te
         batch_loss = tree_loss.item()
         nans = 0
 
-    return EpochStats(batch_loss, transitions_correct, transitions_incorrect, repairs_used, fake_transitions_used, nans, batch_contrastive_loss)
+    return EpochStats(batch_loss, transitions_correct, transitions_incorrect, repairs_used, fake_transitions_used, nans, batch_contrastive_loss, batch_relabel_loss)
 
 def run_dev_set(model, retagged_trees, original_trees, args, evaluator=None, analyze_first_errors=False):
     """

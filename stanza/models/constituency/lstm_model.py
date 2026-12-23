@@ -637,6 +637,16 @@ class LSTMModel(BaseModel, nn.Module):
     def uses_pattn(args):
         return args['pattn_num_heads'] > 0 and args['pattn_num_layers'] > 0
 
+    def composition_uses_label(self):
+        """
+        Whether the label of a constituent changes the vector it composes to
+
+        MAX, BIGRAM, and UNTIED_KEY do not use the label, unless MAX has a --max_label_composition
+        """
+        if self.constituency_composition in (ConstituencyComposition.MAX, ConstituencyComposition.BIGRAM, ConstituencyComposition.UNTIED_KEY):
+            return self.max_label_composition != 'none'
+        return True
+
     def build_max_label_composition(self):
         """
         Build the parameters which let MAX composition use the label of the new constituent

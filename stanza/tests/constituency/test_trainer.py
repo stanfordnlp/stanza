@@ -1020,3 +1020,114 @@ def test_train_one_batch_contrastive(wordvec_pretrain_file):
     assert stats.contrastive_loss > 0.0
     # same seed, so the transition loss is the same and the difference is the contrastive loss
     assert stats.epoch_loss == pytest.approx(without_stats.epoch_loss + stats.contrastive_loss, rel=1e-4)
+
+def test_build_contrastive_relabels(wordvec_pretrain_file):
+    trees = tree_reader.read_trees(TREEBANK)
+    tr = build_trainer(wordvec_pretrain_file, '--max_label_composition', 'film')
+    args = {'contrastive_relabel_weight': 1.0, 'contrastive_min_count': 1}
+    relabels = parser_training.build_contrastive_relabels(tr.model, trees, args)
+
+    counts = Counter()
+    for tree in trees:
+        tree.count_first_child_labels(counts)
+    labels_after = defaultdict(set)
+    for (label, first_child) in counts:
+        labels_after[first_child].add(label)
+    for (label, first_child), others in relabels.items():
+        assert label not in others
+        assert set(others) == labels_after[first_child] - {label}
+    assert len(relabels) > 0
+    # the root label is never relabeled or used as a new label
+    assert all(label != 'ROOT' and 'ROOT' not in others for (label, _), others in relabels.items())
+
+    # turned off
+    assert parser_training.build_contrastive_relabels(tr.model, trees, {'contrastive_relabel_weight': 0.0, 'contrastive_min_count': 1}) is None
+
+def test_build_contrastive_relabels_needs_label(wordvec_pretrain_file):
+    """
+    Plain MAX composes relabeled constituents to the same vector, so the relabel loss would do nothing
+    """
+    trees = tree_reader.read_trees(TREEBANK)
+    args = {'contrastive_relabel_weight': 1.0, 'contrastive_min_count': 1}
+    tr = build_trainer(wordvec_pretrain_file, '--constituency_composition', 'MAX')
+    with pytest.raises(ValueError):
+        parser_training.build_contrastive_relabels(tr.model, trees, args)
+
+    # compositions which use the label are fine
+    tr = build_trainer(wordvec_pretrain_file, '--constituency_composition', 'BILSTM')
+    assert parser_training.build_contrastive_relabels(tr.model, trees, args) is not None
+
+    # the compound schemes build unary chains in one step, so they are not supported
+    tr = build_trainer(wordvec_pretrain_file, '--max_label_composition', 'film', '--transition_scheme', 'IN_ORDER_COMPOUND')
+    with pytest.raises(ValueError):
+        parser_training.build_contrastive_relabels(tr.model, trees, args)
+
+def test_relabel_contrastive_loss(wordvec_pretrain_file):
+    """
+    The relabel loss is the same hinge, on the gold and relabeled versions of one node
+    """
+    tr = build_trainer(wordvec_pretrain_file, '--max_label_composition', 'film')
+    model = tr.model
+    # the label vectors start at 0, so the two versions would be the same
+    with torch.no_grad():
+        nn.init.normal_(model.max_label_shift.weight)
+        nn.init.normal_(model.max_label_scale.weight)
+    trees = tree_reader.read_trees(TREEBANK)
+    sequences = [transition_sequence.build_sequence(tree, model.transition_scheme) for tree in trees]
+    training_batch = parser_training.compose_train_data(trees, sequences)
+    args = {'contrastive_relabel_weight': 2.0, 'contrastive_min_count': 1, 'contrastive_margin': -1.0}
+    relabels = parser_training.build_contrastive_relabels(model, trees, args)
+
+    model.eval()
+    states = model.initial_state_from_preterminals([x.preterminals for x in training_batch], [x.tree for x in training_batch], [x.gold_sequence for x in training_batch])
+    word_queues = [state.word_queue for state in states]
+
+    random.seed(1234)
+    loss = parser_training.relabel_contrastive_loss(model, training_batch, word_queues, relabels, args)
+    assert loss.requires_grad
+
+    random.seed(1234)
+    similarities = []
+    for tree, word_queue in zip(trees, word_queues):
+        flips = tree.relabel_flips(relabels)
+        if len(flips) == 0:
+            continue
+        flip = random.choice(flips)
+        relabeled = tree.apply_relabel_flip(flip)
+        offset = parser_training.words_before_path(tree, flip.path)
+        gold, bad = model.compose_subtrees([word_queue, word_queue], [tree.follow_path(flip.path), relabeled.follow_path(flip.path)], [offset, offset])
+        assert bad.value.label == flip.label
+        assert gold.value.label != flip.label
+        similarities.append(torch.nn.functional.cosine_similarity(gold.tree_hx.reshape(-1), bad.tree_hx.reshape(-1), dim=0))
+    assert len(similarities) > 0
+    assert torch.allclose(loss, 2.0 * sum(x + 1.0 for x in similarities), atol=1e-5)
+    # the two versions are different now that the label vectors are not 0
+    assert all(x < 0.9999 for x in similarities)
+
+def test_train_one_batch_relabel(wordvec_pretrain_file):
+    """
+    The relabel loss is added to the transition loss of a batch and reported separately
+    """
+    tr = build_trainer(wordvec_pretrain_file, '--max_label_composition', 'film', '--contrastive_relabel_weight', '1.0',
+                       '--contrastive_min_count', '1', '--contrastive_margin', '-1.0')
+    model = tr.model
+    args = model.args
+    trees = tree_reader.read_trees(TREEBANK)
+    sequences = [transition_sequence.build_sequence(tree, model.transition_scheme) for tree in trees]
+    training_batch = parser_training.compose_train_data(trees, sequences)
+    transition_tensors = {x: torch.tensor(y, device=tr.device).unsqueeze(0) for (y, x) in enumerate(tr.transitions)}
+    loss_function = nn.CrossEntropyLoss(reduction='sum')
+    relabels = parser_training.build_contrastive_relabels(model, trees, args)
+
+    model.train()
+    set_random_seed(1000)
+    without_stats = parser_training.train_model_one_batch(1, 0, model, training_batch, transition_tensors, lambda x: x, loss_function, None, args)
+    assert without_stats.relabel_loss == 0.0
+    tr.optimizer.zero_grad()
+
+    set_random_seed(1000)
+    stats = parser_training.train_model_one_batch(1, 0, model, training_batch, transition_tensors, lambda x: x, loss_function, None, args, None, relabels)
+    # with the label vectors at 0, both versions compose the same, so each pair has a loss of 1 - (-1)
+    assert stats.relabel_loss > 0.0
+    assert stats.contrastive_loss == 0.0
+    assert stats.epoch_loss == pytest.approx(without_stats.epoch_loss + stats.relabel_loss, rel=1e-4)

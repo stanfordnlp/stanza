@@ -659,6 +659,32 @@ def build_argparse():
     parser.add_argument('--contrastive_margin', default=0.5, type=float, help='Cosine similarity below which a corrupted constituent is not penalized')
     parser.add_argument('--contrastive_min_count', default=5, type=int, help='How many times a binary node pattern must occur in the training trees to be used for corrupting trees')
 
+    # A second contrastive loss, on label errors, which were about 18% of
+    # the missing and extra brackets on the id_icon dev set.  For each
+    # training tree, one node is relabeled.  In the IN_ORDER scheme, a
+    # node's label is chosen right after its first child is built, so the
+    # new label is one which the training trees have after the same first
+    # child label, at least --contrastive_min_count times.  The relabeled
+    # node composed with its gold label and with the new label are pushed
+    # apart with the same hinge as above, with the same margin.
+    #
+    # The two versions only differ through the label, so this needs a
+    # composition which uses the label, such as --max_label_composition
+    # film or bias with MAX.  With plain MAX they would compose to the
+    # same vector, so that combination is an error.  With film, the label
+    # scales the output of reduce_linear, so some of the gradient goes
+    # into the children and everything below them, not only into the
+    # label vectors.  The label vectors of film and bias start at 0, so
+    # at first both versions compose to exactly the same vector, where the
+    # cosine has no gradient.  The transition loss moves the label vectors
+    # away from 0, and then this loss has something to push on.
+    #
+    # Note that the label itself is chosen by the transition classifier
+    # at the Open transition, before the node is composed, so this does
+    # not train that decision directly.  The hope is that representations
+    # which separate the labels help the decisions which use them.
+    parser.add_argument('--contrastive_relabel_weight', default=0.0, type=float, help='Weight of the contrastive loss between gold constituents and relabeled versions of them.  0 turns it off')
+
     # turn off dropout for word_dropout, predict_dropout, and lstm_input_dropout
     # this mechanism doesn't actually turn off lstm_layer_dropout (yet)
     # but that is set to a default of 0 anyway
