@@ -95,6 +95,10 @@ class ErrorStats:
         self.labels = {"missing": defaultdict(Counter), "extra": defaultdict(Counter)}
         # (gold label, predicted label) for each label error
         self.label_errors = Counter()
+        # for each (gold label, predicted label), the gold and predicted tags of the first word
+        self.label_error_tags = defaultdict(Counter)
+        self.gold_tagset = set()
+        self.pred_tags_in_gold_tagset = 0
         # (parent, binary, left, right, should_nest) for each single node error
         # should_nest is True if the node was missing, the same as single_missing_node_errors
         self.single_nodes = Counter()
@@ -210,6 +214,7 @@ def analyze_pair(gold, pred, stats):
     stats.trees += 1
     stats.tags += len(gold_tags)
     stats.tags_correct += sum(x == y for x, y in zip(gold_tags, pred_tags))
+    stats.gold_tagset.update(gold_tags)
 
     gold.mark_spans()
     pred.mark_spans()
@@ -249,6 +254,8 @@ def analyze_pair(gold, pred, stats):
     for bracket_span, missing_brackets in missing_by_span.items():
         for gold_bracket, pred_bracket in zip(missing_brackets, extra_by_span.get(bracket_span, ())):
             stats.label_errors[(gold_bracket.node.label, pred_bracket.node.label)] += 1
+            first_word = gold_bracket.node.start_index
+            stats.label_error_tags[(gold_bracket.node.label, pred_bracket.node.label)]["%s/%s" % (gold_tags[first_word], pred_tags[first_word])] += 1
             label_matched.add(id(gold_bracket.node))
             label_matched.add(id(pred_bracket.node))
 
@@ -284,6 +291,9 @@ def analyze_treebank(gold_trees, pred_trees):
     stats = ErrorStats()
     for gold, pred in zip(gold_trees, pred_trees):
         analyze_pair(gold, pred, stats)
+    # this needs the whole gold tagset
+    for pred in pred_trees:
+        stats.pred_tags_in_gold_tagset += sum(x.label in stats.gold_tagset for x in pred.yield_preterminals())
     return stats
 
 def mirror_edit(edit):
@@ -365,13 +375,18 @@ def report_errors(stats, num_labels, num_patterns):
     rows = [("trees", stats.trees),
             ("trees exactly correct", "%d (%s)" % (stats.trees_correct, percent(stats.trees_correct, stats.trees))),
             ("tag accuracy", percent(stats.tags_correct, stats.tags)),
+            ("predicted tags in the gold tagset", percent(stats.pred_tags_in_gold_tagset, stats.tags)),
             ("gold brackets", stats.gold_brackets),
             ("predicted brackets", stats.pred_brackets),
             ("matched brackets", stats.matched_brackets),
             ("precision", "%.4f" % precision),
             ("recall", "%.4f" % recall),
             ("F1", "%.4f" % f1)]
-    sections.append("## Brackets\n\n" + format_table(("", "value"), rows))
+    brackets = "## Brackets\n\n" + format_table(("", "value"), rows)
+    if stats.tags > 0 and stats.pred_tags_in_gold_tagset < stats.tags / 2:
+        brackets += ("\n\nMost predicted tags are not in the gold tagset, so the tag accuracy is not meaningful.\n" +
+                     "The predicted trees probably have the tags of a retagger which uses a different tagset.")
+    sections.append(brackets)
 
     for side, description in (("missing", "Missing brackets: in the gold trees, not the predicted trees"),
                               ("extra", "Extra brackets: in the predicted trees, not the gold trees")):
@@ -382,8 +397,11 @@ def report_errors(stats, num_labels, num_patterns):
         rows.append(("total", total, "", ""))
         sections.append("## %s\n\n" % description + format_table(("category", "count", "share", "most common labels"), rows))
 
-    rows = [(gold_label, pred_label, count) for (gold_label, pred_label), count in stats.label_errors.most_common(num_patterns)]
-    sections.append("## Most common label errors\n\n" + format_table(("gold", "predicted", "count"), rows))
+    rows = [(gold_label, pred_label, count, most_common(stats.label_error_tags[(gold_label, pred_label)], num_labels))
+            for (gold_label, pred_label), count in stats.label_errors.most_common(num_patterns)]
+    sections.append("## Most common label errors\n\n" +
+                    "The tags are of the first word of the bracket, as gold tag/predicted tag.\n\n" +
+                    format_table(("gold", "predicted", "count", "first word tags"), rows))
 
     rows = [(parent, binary, left, right, "missing" if should_nest else "extra", count)
             for (parent, binary, left, right, should_nest), count in stats.single_nodes.most_common(num_patterns)]

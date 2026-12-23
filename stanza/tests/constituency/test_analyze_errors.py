@@ -74,6 +74,32 @@ def test_label():
     assert stats.categories["missing"] == {"label": 1}
     assert stats.categories["extra"] == {"label": 1}
     assert stats.label_errors == {("ADJP", "ADVP"): 1}
+    assert stats.label_error_tags[("ADJP", "ADVP")] == {"JJ/JJ": 1}
+
+def test_label_error_tags():
+    """
+    The first word tags of a label error show the predicted tag as well as the gold tag
+    """
+    stats = analyze("(ROOT (S (NP (PRP I)) (VP (VBP eat) (ADJP (JJ fast) (RB today)))))",
+                    "(ROOT (S (NP (PRP I)) (VP (VBP eat) (ADVP (RB fast) (RB today)))))")
+    assert stats.label_error_tags[("ADJP", "ADVP")] == {"JJ/RB": 1}
+    report = analyze_errors.report_errors(stats, 5, 20)
+    assert "| ADJP | ADVP | 1 | JJ/RB 1 |" in report
+
+def test_tagset_overlap():
+    """
+    Predicted tags from a different tagset are pointed out in the report
+    """
+    gold = "(ROOT (S (NP (PRP I)) (VP (VBP eat))))"
+    stats = analyze(gold, gold)
+    assert stats.pred_tags_in_gold_tagset == 2
+    assert "not in the gold tagset" not in analyze_errors.report_errors(stats, 5, 20)
+
+    stats = analyze(gold, "(ROOT (S (NP (PRON I)) (VP (VERB eat))))")
+    assert stats.pred_tags_in_gold_tagset == 0
+    report = analyze_errors.report_errors(stats, 5, 20)
+    assert "| predicted tags in the gold tagset | 0.0% |" in report
+    assert "not in the gold tagset" in report
 
 def test_unary():
     stats = analyze("(ROOT (S (S (VP (VB Seek))) (CC and) (S (VP (VB find)))))",
