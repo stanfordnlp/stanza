@@ -782,6 +782,8 @@ def build_argparse():
                         help='Vectors to learn at the start & end of sentences.  {}'.format(", ".join(x.name for x in SentenceBoundary)))
     parser.add_argument('--constituency_composition', default=ConstituencyComposition.MAX, type=lambda x: ConstituencyComposition[x.upper()],
                         help='How to build a new composition from its children.  {}'.format(", ".join(x.name for x in ConstituencyComposition)))
+    parser.add_argument('--max_label_composition', default='none', choices=['none', 'bias', 'film'],
+                        help='With MAX composition, let the label of a new constituent change its vector.  bias adds a vector for each label, film also scales by a vector for each label (Feature-wise Linear Modulation, Perez et al 2018).  Both start at 0, so the model starts the same as plain MAX.  See LSTMModel.build_max_label_composition')
     parser.add_argument('--reduce_heads', default=8, type=int, help='Number of attn heads to use when reducing children into a parent tree (constituency_composition == attn)')
     parser.add_argument('--reduce_position', default=None, type=int, help="Dimension of position vector to use when reducing children.  None means 1/4 hidden_size, 0 means don't use (constituency_composition == key | untied_key)")
 

@@ -257,6 +257,7 @@ class LSTMModel(BaseModel, nn.Module):
 
         self.hidden_size = self.args['hidden_size']
         self.constituency_composition = self.args.get("constituency_composition", ConstituencyComposition.BILSTM)
+        self.max_label_composition = self.args.get("max_label_composition", "none")
         if self.constituency_composition in (ConstituencyComposition.ATTN, ConstituencyComposition.KEY, ConstituencyComposition.UNTIED_KEY):
             self.reduce_heads = self.args['reduce_heads']
             if self.hidden_size % self.reduce_heads != 0:
@@ -571,6 +572,7 @@ class LSTMModel(BaseModel, nn.Module):
             # transformation to turn several constituents into one new constituent
             self.reduce_linear = nn.Linear(self.hidden_size, self.hidden_size)
             initialize_linear(self.reduce_linear, self.args['nonlinearity'], self.hidden_size)
+            self.build_max_label_composition()
         elif self.constituency_composition == ConstituencyComposition.UNTIED_MAX:
             # transformation to turn several constituents into one new constituent
             self.register_parameter('reduce_linear_weight', torch.nn.Parameter(torch.randn(len(constituent_opens), self.hidden_size, self.hidden_size, requires_grad=True)))
@@ -611,6 +613,8 @@ class LSTMModel(BaseModel, nn.Module):
             self.constituent_reduce_lstm = nn.LSTM(input_size=self.hidden_size, hidden_size=self.hidden_size, num_layers=self.num_tree_lstm_layers, dropout=self.lstm_layer_dropout)
         else:
             raise ValueError("Unhandled ConstituencyComposition: {}".format(self.constituency_composition))
+        if self.max_label_composition != 'none' and self.constituency_composition != ConstituencyComposition.MAX:
+            raise ValueError("--max_label_composition %s only works with --constituency_composition MAX, not %s" % (self.max_label_composition, self.constituency_composition.name))
 
         self.nonlinearity = build_nonlinearity(self.args['nonlinearity'])
 
@@ -627,6 +631,56 @@ class LSTMModel(BaseModel, nn.Module):
     @staticmethod
     def uses_pattn(args):
         return args['pattn_num_heads'] > 0 and args['pattn_num_layers'] > 0
+
+    def build_max_label_composition(self):
+        """
+        Build the parameters which let MAX composition use the label of the new constituent
+
+        MAX composition builds a constituent from the elementwise max of
+        its children, followed by reduce_linear, which is shared by all
+        labels.  So without these parameters, two constituents with the
+        same children but different labels, such as an ADJP and a VP
+        over the same predicate, get exactly the same vector.
+
+        With --max_label_composition, the output of reduce_linear is
+        changed by vectors looked up for the label, before the
+        nonlinearity:
+          bias: hx = reduce_linear(max) + shift[label]
+          film: hx = reduce_linear(max) * (1 + scale[label]) + shift[label]
+
+        film is Feature-wise Linear Modulation, from
+          Perez, Strub, de Vries, Dumoulin, and Courville.
+          FiLM: Visual Reasoning with a General Conditioning Layer.  AAAI 2018.
+          https://arxiv.org/abs/1709.07871
+        In that paper, a conditioning input (there, a question about an
+        image) produces a scale gamma and a shift beta for each feature
+        of a layer, applied as gamma * F + beta.  Here the conditioning
+        input is the constituent label, so gamma and beta are simply
+        vectors looked up for each label.  The scale lets the label
+        change how much each dimension counts, rather than only moving
+        the vector, and the paper's ablations on CLEVR found the scale
+        to matter more than the shift: fixing gamma at 1 cost more
+        accuracy than fixing beta at 0.
+
+        Writing the scale as 1 + scale[label] and starting both vectors
+        at 0 is a choice made here, not something from the paper.  It
+        means a model starts out exactly the same as plain MAX, and only
+        uses the label if training finds it helpful.  bias is the same
+        as film with the scale fixed at 1.
+
+        Compared to UNTIED_MAX, which has a whole hidden_size x
+        hidden_size matrix for each label, this is one or two vectors
+        per label, so rare labels have far fewer parameters to train.
+        """
+        if self.max_label_composition not in ('bias', 'film'):
+            return
+        self.max_label_shift = nn.Embedding(num_embeddings=len(self.constituent_open_map),
+                                            embedding_dim=self.hidden_size)
+        nn.init.zeros_(self.max_label_shift.weight)
+        if self.max_label_composition == 'film':
+            self.max_label_scale = nn.Embedding(num_embeddings=len(self.constituent_open_map),
+                                                embedding_dim=self.hidden_size)
+            nn.init.zeros_(self.max_label_scale.weight)
 
     def copy_with_new_structure(self, other):
         """
@@ -1043,6 +1097,12 @@ class LSTMModel(BaseModel, nn.Module):
 
             packed_hx = out.unsqueeze(0)
             hx = self.reduce_linear(packed_hx)
+            if self.max_label_composition != 'none':
+                # see build_max_label_composition
+                label_indices = get_long_tensor_deferred([self.constituent_open_map[label] for label in labels], hx.device)
+                if self.max_label_composition == 'film':
+                    hx = hx * (1 + self.max_label_scale(label_indices).unsqueeze(0))
+                hx = hx + self.max_label_shift(label_indices).unsqueeze(0)
             lstm_hx = self.nonlinearity(hx)
             lstm_cx = None
         elif self.constituency_composition == ConstituencyComposition.UNTIED_MAX:
