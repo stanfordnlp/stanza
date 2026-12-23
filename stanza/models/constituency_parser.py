@@ -938,6 +938,12 @@ def build_model_filename(args):
 
     word_position_dropout = "wpd%g" % args['word_position_dropout'] if args['word_position_dropout'] > 0 else ""
 
+    # the constituency composition, such as max or untiedmax,
+    # followed by the max label composition if there is one, such as maxfilm
+    composition = args['constituency_composition'].name.lower().replace("_", "")
+    if args['max_label_composition'] != 'none':
+        composition = composition + args['max_label_composition']
+
     model_save_file = args['save_name'].format(shorthand=args['shorthand'],
                                                oracle_level=args['oracle_level'],
                                                embedding=embedding,
@@ -951,6 +957,7 @@ def build_model_filename(args):
                                                output=output,
                                                rattn=rattn,
                                                word_position_dropout=word_position_dropout,
+                                               composition=composition,
                                                seed=args['seed'])
     model_save_file = utils.clean_model_file_name(model_save_file)
     logger.info("Expanded save_name: %s", model_save_file)

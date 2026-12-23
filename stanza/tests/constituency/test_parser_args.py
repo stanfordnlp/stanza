@@ -56,6 +56,23 @@ def test_save_name_word_position_dropout():
     args = parse('--save_name', '{shorthand}_{word_position_dropout}_constituency.pt', '--shorthand', 'id_icon', '--save_dir', 'saved_models', '--word_position_dropout', '0.2')
     assert constituency_parser.build_model_filename(args) == os.path.join('saved_models', 'id_icon_wpd0.2_constituency.pt')
 
+def test_save_name_composition():
+    """
+    {composition} in the save_name is the constituency composition, with the max label composition if there is one
+    """
+    save_name = ['--save_name', '{shorthand}_{composition}_constituency.pt', '--shorthand', 'id_icon', '--save_dir', 'saved_models']
+    args = parse(*save_name)
+    assert constituency_parser.build_model_filename(args) == os.path.join('saved_models', 'id_icon_max_constituency.pt')
+
+    args = parse(*save_name, '--constituency_composition', 'untied_max')
+    assert constituency_parser.build_model_filename(args) == os.path.join('saved_models', 'id_icon_untiedmax_constituency.pt')
+
+    args = parse(*save_name, '--max_label_composition', 'bias')
+    assert constituency_parser.build_model_filename(args) == os.path.join('saved_models', 'id_icon_maxbias_constituency.pt')
+
+    args = parse(*save_name, '--max_label_composition', 'film')
+    assert constituency_parser.build_model_filename(args) == os.path.join('saved_models', 'id_icon_maxfilm_constituency.pt')
+
 def test_save_name_extension():
     """
     An empty field right before the extension does not leave a _ behind
