@@ -1,6 +1,6 @@
 import pytest
 
-from stanza.models.constituency.parse_tree import Tree, MissingNodeFlip, FlipEdits
+from stanza.models.constituency.parse_tree import Tree, MissingNodeFlip, FlipEdits, RelabelFlip
 from stanza.models.constituency import tree_reader
 
 from stanza.tests import *
@@ -522,3 +522,33 @@ def test_prepare_flip_edits():
     assert prepared.additions == {('VP', 'NP', 'PP'): [('VP', 'NP', 'NP', 'PP')]}
     assert tree.missing_node_flips(prepared) == tree.missing_node_flips(edits)
     assert len(tree.missing_node_flips(prepared)) == 1
+
+def test_count_first_child_labels():
+    tree = read_single_tree("(ROOT (S (NP (PRP I)) (VP (VBP eat) (ADJP (JJ fast) (RB today)))))")
+    counts = tree.count_first_child_labels()
+    # the root and the preterminals are not counted
+    assert counts == {('S', 'NP'): 1, ('NP', 'PRP'): 1, ('VP', 'VBP'): 1, ('ADJP', 'JJ'): 1}
+    tree.count_first_child_labels(counts)
+    assert counts[('ADJP', 'JJ')] == 2
+
+def test_relabel_flips():
+    tree = read_single_tree("(ROOT (S (NP (PRP I)) (VP (VBP eat) (ADJP (JJ fast) (RB today)))))")
+    relabels = {('ADJP', 'JJ'): ['VP', 'ADVP'], ('VP', 'VBP'): ['ADJP']}
+    flips = tree.relabel_flips(relabels)
+    assert flips == [RelabelFlip((0, 1), 'ADJP'), RelabelFlip((0, 1, 1), 'VP'), RelabelFlip((0, 1, 1), 'ADVP')]
+
+    relabeled = tree.apply_relabel_flip(flips[1])
+    assert relabeled == read_single_tree("(ROOT (S (NP (PRP I)) (VP (VBP eat) (VP (JJ fast) (RB today)))))")
+    # the original is unchanged
+    assert tree == read_single_tree("(ROOT (S (NP (PRP I)) (VP (VBP eat) (ADJP (JJ fast) (RB today)))))")
+    # the relabeled node keeps its span
+    tree.mark_spans()
+    relabeled.mark_spans()
+    assert (relabeled.follow_path((0, 1, 1)).start_index, relabeled.follow_path((0, 1, 1)).end_index) == (2, 4)
+
+def test_relabel_root():
+    tree = read_single_tree("(ROOT (S (NP (PRP I)) (VP (VBP eat))))")
+    # the root is never a flip, even if it matches
+    assert tree.relabel_flips({('ROOT', 'S'): ['FRAG']}) == []
+    with pytest.raises(ValueError):
+        tree.apply_relabel_flip(RelabelFlip((), 'FRAG'))

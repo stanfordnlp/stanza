@@ -54,6 +54,13 @@ MissingNodeFlip = namedtuple('MissingNodeFlip', ['path', 'child_idx', 'remove', 
 #   additions: map from (parent, left, right) to the edits which may be added
 FlipEdits = namedtuple('FlipEdits', ['removals', 'additions'])
 
+# A single node whose label can be changed, making a tree with a label
+# error in exactly one place
+#   path: child indices from the root to the node
+#   label: the new label
+# See Tree.relabel_flips and Tree.apply_relabel_flip
+RelabelFlip = namedtuple('RelabelFlip', ['path', 'label'])
+
 class TreePrintMethod(Enum):
     """
     Describes a few options for printing trees.
@@ -884,3 +891,66 @@ class Tree(StanzaObject):
             return Tree(node.label, children)
 
         return helper(self, 0)
+
+    def count_first_child_labels(self, counts=None):
+        """
+        Count the (label, first child label) of each node, other than the root and the preterminals
+
+        In the IN_ORDER transition scheme, a node's label is chosen
+        right after its first child is built, so these counts say which
+        labels the parser chooses between after a given first child.
+        """
+        if counts is None:
+            counts = Counter()
+        def helper(node, is_root):
+            if node.is_leaf() or node.is_preterminal():
+                return
+            if not is_root:
+                counts[(node.label, node.children[0].label)] += 1
+            for child in node.children:
+                helper(child, False)
+        helper(self, True)
+        return counts
+
+    def relabel_flips(self, relabels):
+        """
+        Return a list of RelabelFlip, each a node whose label could be changed
+
+        relabels maps (label, first child label) to the labels which
+        that node could be changed to.  Each node other than the root
+        and the preterminals is looked up, and there is one flip for
+        each label it could be changed to.
+
+        This only finds the flips.  The tree itself is not changed.
+        Pass one of the results to apply_relabel_flip to make the
+        relabeled tree.
+        """
+        flips = []
+        def helper(node, path):
+            if node.is_leaf() or node.is_preterminal():
+                return
+            if path:
+                for label in relabels.get((node.label, node.children[0].label), ()):
+                    flips.append(RelabelFlip(path, label))
+            for child_idx, child in enumerate(node.children):
+                helper(child, path + (child_idx,))
+        helper(self, ())
+        return flips
+
+    def apply_relabel_flip(self, flip):
+        """
+        Return a new tree with the node at flip.path relabeled to flip.label
+
+        The original tree is not changed.  Nodes are not shared between the two trees.
+        """
+        def helper(node, path):
+            # path is the rest of flip.path below this node, or None if this node is not on it
+            if node.is_leaf():
+                return Tree(node.label)
+            label = flip.label if path is not None and len(path) == 0 else node.label
+            children = [helper(child, path[1:] if path and idx == path[0] else None)
+                        for idx, child in enumerate(node.children)]
+            return Tree(label, children)
+        if len(flip.path) == 0:
+            raise ValueError("Cannot relabel the root of a tree")
+        return helper(self, flip.path)
