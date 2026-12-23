@@ -51,6 +51,9 @@ gold trees, which may differ from the tags it was trained with if
 the training used retagging.
 
 The output is markdown tables, for pasting into an issue or notes.
+
+With --examples_file, a few random examples of each kind of error are
+also written to that file, with the gold and predicted trees.
 """
 
 import argparse
@@ -65,7 +68,9 @@ from stanza.models.common.foundation_cache import FoundationCache
 from stanza.models.constituency import error_analysis_in_order
 from stanza.models.constituency import parser_training
 from stanza.models.constituency import tree_reader
+from stanza.models.constituency.parse_transitions import Shift, TransitionScheme
 from stanza.models.constituency.parse_tree import Tree
+from stanza.models.constituency.transition_sequence import build_sequence
 from stanza.models.constituency.trainer import Trainer
 
 logger = logging.getLogger('stanza.constituency.analyze_errors')
@@ -203,9 +208,40 @@ def unmatched_brackets(brackets, other_brackets):
             unmatched.append(bracket)
     return unmatched
 
-def analyze_pair(gold, pred, stats):
+class ExampleCollector:
+    """
+    Keeps up to num_examples random examples of each kind of error
+
+    Uses reservoir sampling, so the examples are spread over the whole
+    treebank rather than taken from its start.
+    """
+    def __init__(self, num_examples, rng):
+        self.num_examples = num_examples
+        self.rng = rng
+        self.seen = Counter()
+        self.examples = defaultdict(list)
+
+    def add(self, key, example):
+        self.seen[key] += 1
+        examples = self.examples[key]
+        if len(examples) < self.num_examples:
+            examples.append(example)
+        else:
+            idx = self.rng.randrange(self.seen[key])
+            if idx < self.num_examples:
+                examples[idx] = example
+
+# an example of a bracket error: the tree it is in, and the label and span of the bracket
+BracketExample = namedtuple('BracketExample', ['tree_idx', 'label', 'start', 'end'])
+# an example of a first divergence: the tree it is in, and the FirstDivergence
+DivergenceExample = namedtuple('DivergenceExample', ['tree_idx', 'divergence'])
+
+def analyze_pair(gold, pred, stats, tree_idx=None, examples=None):
     """
     Add the brackets and errors of one gold and predicted tree to stats
+
+    If examples is an ExampleCollector, the errors are also added to it
+    as examples, using tree_idx to refer to the trees
     """
     gold_tags = [x.label for x in gold.yield_preterminals()]
     pred_tags = [x.label for x in pred.yield_preterminals()]
@@ -242,6 +278,8 @@ def analyze_pair(gold, pred, stats):
         stats.divergence_labels[divergence.kind.name][divergence.label] += 1
         if first_error == "UNKNOWN":
             stats.unknown_divergences[divergence.kind.name] += 1
+        if examples is not None:
+            examples.add(("divergence", divergence.kind.name), DivergenceExample(tree_idx, divergence))
 
     # brackets over the same span with different labels are label errors
     missing_by_span = defaultdict(list)
@@ -284,13 +322,15 @@ def analyze_pair(gold, pred, stats):
             category = categorize(bracket, other_spans, other_index, side == "missing")
             stats.categories[side][category] += 1
             stats.labels[side][category][bracket.node.label] += 1
+            if examples is not None:
+                examples.add((side, category), BracketExample(tree_idx, bracket.node.label, bracket.node.start_index, bracket.node.end_index))
 
-def analyze_treebank(gold_trees, pred_trees):
+def analyze_treebank(gold_trees, pred_trees, examples=None):
     if len(gold_trees) != len(pred_trees):
         raise ValueError("Got %d gold trees and %d predicted trees" % (len(gold_trees), len(pred_trees)))
     stats = ErrorStats()
-    for gold, pred in zip(gold_trees, pred_trees):
-        analyze_pair(gold, pred, stats)
+    for tree_idx, (gold, pred) in enumerate(zip(gold_trees, pred_trees)):
+        analyze_pair(gold, pred, stats, tree_idx, examples)
     # this needs the whole gold tagset
     for pred in pred_trees:
         stats.pred_tags_in_gold_tagset += sum(x.label in stats.gold_tagset for x in pred.yield_preterminals())
@@ -435,6 +475,71 @@ def report_cosines(results, margins):
                     tuple(percent((cosines < margin).sum(), len(cosines)) for margin in margins))
     return "## Cosine of gold and corrupted constituents\n\n" + format_table(header, rows)
 
+def mark_span(words, start, end, label):
+    """
+    The sentence with the words from start to end in brackets, labeled
+    """
+    return " ".join(words[:start] + ["[%s" % label] + words[start:end] + ["]"] + words[end:])
+
+def words_before_divergence(gold_tree, divergence):
+    """
+    How many words were shifted before the first divergence
+    """
+    sequence = build_sequence(gold_tree, TransitionScheme.IN_ORDER)
+    return sum(isinstance(x, Shift) for x in sequence[:divergence.position])
+
+def format_example(header, sentence, gold, pred):
+    return "\n".join(["### " + header,
+                      "",
+                      sentence,
+                      "",
+                      "gold:",
+                      "```",
+                      "{:P}".format(gold).rstrip(),
+                      "```",
+                      "predicted:",
+                      "```",
+                      "{:P}".format(pred).rstrip(),
+                      "```",
+                      ""])
+
+def write_examples(filename, examples, gold_trees, pred_trees):
+    """
+    Write the examples of each kind of error as markdown, with the gold and predicted trees
+
+    Bracket errors show the sentence with the bracket marked.  First
+    divergences show the sentence with a | where the transitions first
+    differ.
+    """
+    sections = []
+    keys = [(side, category) for side in ("missing", "extra") for category in CATEGORIES]
+    keys += [("divergence", kind.name) for kind in error_analysis_in_order.Divergence]
+    for key in keys:
+        key_examples = sorted(examples.examples.get(key, []), key=lambda x: x.tree_idx)
+        if not key_examples:
+            continue
+        side, name = key
+        if side == "divergence":
+            title = "First divergence %s: %d examples of %d" % (name, len(key_examples), examples.seen[key])
+        else:
+            title = "%s %s: %d examples of %d" % (side.capitalize(), name, len(key_examples), examples.seen[key])
+        lines = ["## " + title, ""]
+        for example in key_examples:
+            gold = gold_trees[example.tree_idx]
+            pred = pred_trees[example.tree_idx]
+            words = gold.leaf_labels()
+            if side == "divergence":
+                num_words = words_before_divergence(gold, example.divergence)
+                sentence = " ".join(words[:num_words] + ["|"] + words[num_words:])
+                header = "tree %d: %s %s" % (example.tree_idx, name, example.divergence.label)
+            else:
+                sentence = mark_span(words, example.start, example.end, example.label)
+                header = "tree %d: %s over words %d-%d" % (example.tree_idx, example.label, example.start, example.end - 1)
+            lines.append(format_example(header, sentence, gold, pred))
+        sections.append("\n".join(lines))
+    with open(filename, "w", encoding="utf-8") as fout:
+        fout.write("\n".join(sections))
+
 def load_model(args):
     load_args = {'device': args.device}
     for key in ('wordvec_pretrain_file', 'charlm_forward_file', 'charlm_backward_file'):
@@ -449,6 +554,8 @@ def parse_args(args=None):
     parser.add_argument('pred_file', help='The predicted trees, in the same order, such as the .pred.mrg from --mode predict')
     parser.add_argument('--num_labels', type=int, default=5, help='How many labels to list for each error category')
     parser.add_argument('--num_patterns', type=int, default=20, help='How many label errors and single node errors to list')
+    parser.add_argument('--examples_file', default=None, help='Write random examples of each kind of error to this file, as markdown')
+    parser.add_argument('--num_examples', type=int, default=5, help='How many examples of each kind of error to write')
 
     parser.add_argument('--model', default=None, help='A parser model, to compare the cosines of gold and corrupted constituents')
     parser.add_argument('--train_file', default=None, help='The training trees, for the binary node patterns the contrastive loss uses')
@@ -468,8 +575,12 @@ def main(args=None):
 
     gold_trees = tree_reader.read_treebank(args.gold_file)
     pred_trees = tree_reader.read_treebank(args.pred_file)
-    stats = analyze_treebank(gold_trees, pred_trees)
+    examples = ExampleCollector(args.num_examples, random.Random(args.seed)) if args.examples_file else None
+    stats = analyze_treebank(gold_trees, pred_trees, examples)
     print(report_errors(stats, args.num_labels, args.num_patterns))
+    if examples is not None:
+        write_examples(args.examples_file, examples, gold_trees, pred_trees)
+        logger.info("Wrote examples of each kind of error to %s", args.examples_file)
 
     if args.model is None:
         return

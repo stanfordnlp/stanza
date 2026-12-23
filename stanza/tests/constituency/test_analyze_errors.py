@@ -171,6 +171,49 @@ def test_report_divergence():
     report = analyze_errors.report_errors(stats, 5, 20)
     assert "| MISSING_OPEN | 1 | 100.0% | 0 | NP 1 |" in report
 
+def test_example_collector():
+    collector = analyze_errors.ExampleCollector(3, random.Random(1234))
+    for idx in range(100):
+        collector.add("key", idx)
+    assert collector.seen["key"] == 100
+    assert len(collector.examples["key"]) == 3
+    # reservoir sampling should not just keep the first three
+    assert collector.examples["key"] != [0, 1, 2]
+
+def test_mark_span():
+    words = ["the", "big", "dog", "barks"]
+    assert analyze_errors.mark_span(words, 0, 3, "NP") == "[NP the big dog ] barks"
+    assert analyze_errors.mark_span(words, 3, 4, "VP") == "the big dog [VP barks ]"
+
+def test_write_examples(tmp_path):
+    gold_trees = tree_reader.read_trees(CORRECT_ATTACH + "\n" + CORRECT_ATTACH)
+    pred_trees = tree_reader.read_trees(WRONG_ATTACH + "\n" + CORRECT_ATTACH)
+    examples = analyze_errors.ExampleCollector(5, random.Random(1234))
+    analyze_errors.analyze_treebank(gold_trees, pred_trees, examples)
+    assert examples.examples[("missing", "single node")] == [analyze_errors.BracketExample(0, "NP", 4, 7)]
+    assert len(examples.examples[("divergence", "MISSING_OPEN")]) == 1
+
+    filename = tmp_path / "examples.md"
+    analyze_errors.write_examples(filename, examples, gold_trees, pred_trees)
+    with open(filename, encoding="utf-8") as fin:
+        text = fin.read()
+    assert "## Missing single node: 1 examples of 1" in text
+    assert "### tree 0: NP over words 4-6" in text
+    assert "I want to eat [NP spaghetti with meatballs ]" in text
+    assert "## First divergence MISSING_OPEN: 1 examples of 1" in text
+    # the NP should have been opened after spaghetti
+    assert "I want to eat spaghetti | with meatballs" in text
+    assert "(NP (NNS meatballs))" in text
+
+def test_main_examples(tmp_path):
+    gold_file = tmp_path / "gold.mrg"
+    pred_file = tmp_path / "pred.mrg"
+    examples_file = tmp_path / "examples.md"
+    gold_file.write_text(CORRECT_ATTACH + "\n", encoding="utf-8")
+    pred_file.write_text(WRONG_ATTACH + "\n", encoding="utf-8")
+    analyze_errors.main([str(gold_file), str(pred_file), '--examples_file', str(examples_file)])
+    assert "## Missing single node" in examples_file.read_text(encoding="utf-8")
+
 def test_mirror_edit():
     assert analyze_errors.mirror_edit(("VP", "NP", "NP", "PP")) == ("VP", "NP", "PP", "NP")
     assert analyze_errors.mirror_edit(("VP", "NP", "NP", "PP", True)) == ("VP", "NP", "PP", "NP", True)
