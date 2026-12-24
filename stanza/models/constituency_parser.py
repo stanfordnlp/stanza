@@ -782,6 +782,27 @@ def build_argparse():
                         help='Vectors to learn at the start & end of sentences.  {}'.format(", ".join(x.name for x in SentenceBoundary)))
     parser.add_argument('--constituency_composition', default=ConstituencyComposition.MAX, type=lambda x: ConstituencyComposition[x.upper()],
                         help='How to build a new composition from its children.  {}'.format(", ".join(x.name for x in ConstituencyComposition)))
+    # Experiments with --max_label_composition in Dec 2026, five seeds
+    # each, with the default settings otherwise.  Final dev and test F1
+    # as mean (std), then the change from plain MAX with the p-value of
+    # a Welch t-test:
+    #
+    #   label  dev           test          dev change    test change
+    #  id_icon
+    #   none   89.02 (0.19)  88.22 (0.29)
+    #   bias   89.15 (0.12)  88.21 (0.22)  +0.13 p=0.24  -0.01 p=0.95
+    #   film   89.25 (0.15)  88.15 (0.09)  +0.23 p=0.07  -0.07 p=0.61
+    #  zh ctb51
+    #   none   91.42 (0.11)  91.51 (0.06)
+    #   bias   91.51 (0.11)  91.48 (0.13)  +0.09 p=0.21  -0.02 p=0.75
+    #   film   91.52 (0.13)  91.44 (0.04)  +0.10 p=0.21  -0.07 p=0.08
+    #  it_vit
+    #   none   83.68 (0.27)  83.71 (0.22)
+    #   bias   83.62 (0.14)  83.65 (0.34)  -0.06 p=0.67  -0.06 p=0.73
+    #   film   83.72 (0.14)  83.57 (0.21)  +0.04 p=0.80  -0.15 p=0.30
+    #
+    # The results do not show a significant improvement on dev, and show
+    # a small loss on test, so neither bias nor film is the default.
     parser.add_argument('--max_label_composition', default='none', choices=['none', 'bias', 'film'],
                         help='With MAX composition, let the label of a new constituent change its vector.  bias adds a vector for each label, film also scales by a vector for each label (Feature-wise Linear Modulation, Perez et al 2018).  Both start at 0, so the model starts the same as plain MAX.  See LSTMModel.build_max_label_composition')
     parser.add_argument('--reduce_heads', default=8, type=int, help='Number of attn heads to use when reducing children into a parent tree (constituency_composition == attn)')
