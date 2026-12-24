@@ -1117,6 +1117,9 @@ TRANSFORMER_NICKNAMES = {
     # ka - Georgian
     "jnz/electra-ka": "electra-ka",
 
+    # lt - Lithuanian
+    "jkeruotis/LitBERTa-uncased": "jkeruotis-litberta",
+
     # lv - Latvian
     "AiLab-IMCS-UL/lv-deberta-base": "lv-deberta-base",
     "AiLab-IMCS-UL/lv-roberta-base": "lv-roberta-base",
