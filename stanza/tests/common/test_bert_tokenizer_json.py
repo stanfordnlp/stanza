@@ -16,6 +16,7 @@ import transformers
 from tokenizers import Regex, Tokenizer, decoders, models, normalizers, pre_tokenizers, processors, trainers
 from transformers import AutoTokenizer
 
+from stanza.models.common import bert_embedding
 from stanza.models.common.bert_embedding import load_tokenizer, prefix_space_settings, read_tokenizer_json
 
 pytestmark = [pytest.mark.travis, pytest.mark.pipeline]
@@ -342,3 +343,34 @@ def test_prefix_space_settings():
 
     pre_tokenizer = {"type": "ByteLevel", "add_prefix_space": False, "trim_offsets": True, "use_regex": True}
     assert prefix_space_settings(pre_tokenizer)["add_prefix_space"] is True
+
+def test_lowercase_input(tmp_path, monkeypatch):
+    """
+    A transformer in LOWERCASE_MODELS gets the same pieces for a word in any case
+    """
+    from tokenizers import ByteLevelBPETokenizer
+
+    corpus = tmp_path / "corpus.txt"
+    with open(corpus, "w", encoding="utf-8") as fout:
+        fout.write("lietuvių kalba yra viena iš seniausių kalbų pasaulyje .\n" * 20)
+    model_dir = tmp_path / "uncased_roberta"
+    model_dir.mkdir()
+    trainer = ByteLevelBPETokenizer()
+    trainer.train(files=[str(corpus)], vocab_size=300, min_frequency=1,
+                  special_tokens=["<s>", "<pad>", "</s>", "<unk>", "<mask>"])
+    trainer.save_model(str(model_dir))
+    with open(model_dir / "config.json", "w", encoding="utf-8") as fout:
+        json.dump({"model_type": "roberta"}, fout)
+    with open(model_dir / "tokenizer_config.json", "w", encoding="utf-8") as fout:
+        json.dump({"tokenizer_class": "RobertaTokenizer", "add_prefix_space": False}, fout)
+
+    def pieces(tokenizer, words):
+        return tokenizer.convert_ids_to_tokens(tokenizer([words], is_split_into_words=True)["input_ids"][0])
+
+    cased = load_tokenizer(str(model_dir))
+    assert pieces(cased, ["Lietuvių", "kalba"]) != pieces(cased, ["lietuvių", "kalba"])
+
+    monkeypatch.setattr(bert_embedding, "LOWERCASE_MODELS", (str(model_dir),))
+    lowercased = load_tokenizer(str(model_dir))
+    assert pieces(lowercased, ["Lietuvių", "KALBA"]) == pieces(lowercased, ["lietuvių", "kalba"])
+    assert pieces(lowercased, ["lietuvių", "kalba"]) == pieces(cased, ["lietuvių", "kalba"])
