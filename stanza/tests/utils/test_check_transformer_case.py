@@ -8,7 +8,7 @@ import unicodedata
 import pytest
 
 from stanza.models.common.bert_embedding import load_tokenizer
-from stanza.utils.bert.check_transformer_case import TEST_WORDS, folded, strip_marks, unknown_words
+from stanza.utils.bert.check_transformer_case import TEST_WORDS, folded, known_only_lowercased, strip_marks, unknown_words
 
 pytestmark = [pytest.mark.travis, pytest.mark.pipeline]
 
@@ -60,3 +60,21 @@ def test_unknown_words(tmp_path):
     assert "Budapest" not in unknown
     case_words, _ = folded(tokenizer, str.lower, unknown)
     assert "Москва" not in case_words
+
+def test_known_only_lowercased(tmp_path):
+    """
+    A cased tokenizer with a lowercase vocabulary knows the words only once they are lowercased
+    """
+    lowercase_words = [word.lower() for word in TEST_WORDS]
+    tokenizer = write_bert(tmp_path / "lowercase_vocab", do_lower_case=False, words=lowercase_words)
+    unknown = unknown_words(tokenizer)
+    lowercase_only = known_only_lowercased(tokenizer, unknown)
+    assert "Budapest" in lowercase_only
+    assert "Москва" in lowercase_only
+    # a word without case can't be fixed by lowercasing
+    assert "नमस्ते" not in lowercase_only
+
+    # the full vocabulary knows everything as written
+    full = write_bert(tmp_path / "full_vocab", do_lower_case=False)
+    assert known_only_lowercased(full, unknown_words(full)) == []
+

@@ -26,6 +26,21 @@ The output is a markdown table.  Folding is not always wrong: an
 uncased model is trained on lowercased text, so it lowercases on
 purpose.  Check the model card for anything unexpected.
 
+The opposite problem is a model pretrained on lowercased text whose
+tokenizer keeps the case, which Stanza has to lowercase for in
+bert_embedding.LOWERCASE_MODELS.  The "known only lowercased" column
+lists the words with an unknown piece as written, but none once
+lowercased.  When even a plain ASCII word such as Budapest is there,
+the vocabulary has no capitals at all, as in a model pretrained on
+lowercased text.  A single foreign word, such as Ősszel in a Turkish
+model, only means the vocabulary has that letter in lowercase but not
+in uppercase.
+
+Byte-level tokenizers, as in RoBERTa models, never have unknown pieces,
+so this can't show whether they need lowercased input.  Check the
+model card of an uncased byte-level model, such as
+jkeruotis/LitBERTa-uncased.
+
 compare_tokenization.py checks the other part of a new transformer,
 whether it tokenizes the same way under different versions of
 transformers.
@@ -85,6 +100,19 @@ def folded(tokenizer, change, unknown):
     altered = ids_by_word(tokenizer, [other for _, other in changed])
     return [word for (word, _), x, y in zip(changed, original, altered) if x == y], len(changed)
 
+def known_only_lowercased(tokenizer, unknown):
+    """
+    The test words with an unknown piece as written, but none once lowercased
+
+    A tokenizer whose vocabulary has these words only in lowercase was
+    built from lowercased text.  If it doesn't lowercase on its own,
+    Stanza has to lowercase the text for it.
+    """
+    unknown_id_set = unknown_ids(tokenizer)
+    candidates = [word for word in unknown if word.lower() != word]
+    lowered = ids_by_word(tokenizer, [word.lower() for word in candidates])
+    return [word for word, ids in zip(candidates, lowered) if not unknown_id_set.intersection(ids)]
+
 def describe(words, total):
     if total == 0:
         return "n/a"
@@ -99,19 +127,22 @@ def main():
         models = sys.argv[1:]
     else:
         models = sorted(set(TRANSFORMERS.values()) | set(TRANSFORMER_NICKNAMES.keys()))
-    print("| model | folds case | strips marks | unknown words | do_lower_case |")
-    print("|---|---|---|---|---|")
+    print("| model | folds case | strips marks | unknown words | known only lowercased | do_lower_case |")
+    print("|---|---|---|---|---|---|")
     for model_name in models:
         try:
             tokenizer = load_tokenizer(model_name)
             unknown = unknown_words(tokenizer)
             case_words, case_total = folded(tokenizer, str.lower, unknown)
             mark_words, mark_total = folded(tokenizer, strip_marks, unknown)
+            lowercase_only = known_only_lowercased(tokenizer, unknown)
             lower_flag = getattr(tokenizer, "do_lower_case", None)
-            print("| %s | %s | %s | %s | %s |" % (model_name, describe(case_words, case_total), describe(mark_words, mark_total),
-                                                 " ".join(unknown) if unknown else "none", lower_flag))
+            print("| %s | %s | %s | %s | %s | %s |" % (model_name, describe(case_words, case_total), describe(mark_words, mark_total),
+                                                      " ".join(unknown) if unknown else "none",
+                                                      "**%s**" % " ".join(lowercase_only) if lowercase_only else "none",
+                                                      lower_flag))
         except Exception as e:
-            print("| %s | error: %s | | | |" % (model_name, str(e).splitlines()[0][:80] if str(e) else type(e).__name__))
+            print("| %s | error: %s | | | | |" % (model_name, str(e).splitlines()[0][:80] if str(e) else type(e).__name__))
         sys.stdout.flush()
 
 if __name__ == "__main__":
