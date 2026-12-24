@@ -10,6 +10,20 @@ import stanza
 import spacy
 import copy
 
+# Unicode right-to-left override character: displays the text after it from right to left
+RTL_OVERRIDE = "\u202e"
+
+
+def rtl_label(label):
+    """
+    Reverse an NER label and prefix it with the RTL override, so that it reads correctly in the RTL display.
+
+    Labels which already have the override are returned unchanged.
+    """
+    if RTL_OVERRIDE in label:
+        return label
+    return RTL_OVERRIDE + label[::-1]
+
 
 def visualize_ner_doc(doc, language, select=None, colors=None):
     """
@@ -31,15 +45,12 @@ def visualize_ner_doc(doc, language, select=None, colors=None):
     works properly on rtl languages.
     """
     model, documents, visualization_colors = spacy.blank('en'), [], copy.deepcopy(colors)  # blank model, spacy is only used for visualization purposes
-    sentences, rtl, RTL_OVERRIDE = doc.sentences, is_right_to_left(language), "‮"
+    sentences, rtl = doc.sentences, is_right_to_left(language)
     if rtl:  # need to flip order of all the sentences in rendered display
         sentences = reversed(doc.sentences)
         # adjust colors to be in LTR flipped format due to the RLO unicode char flipping words
         if colors:
-            visualization_colors = {
-                (RTL_OVERRIDE + color[::-1] if RTL_OVERRIDE not in color else color): clr_val
-                for color, clr_val in visualization_colors.items()
-            }
+            visualization_colors = {rtl_label(color): clr_val for color, clr_val in visualization_colors.items()}
     for sentence in sentences:
         words, display_ents, already_found = [], [], False
         # initialize doc object with words first
@@ -73,13 +84,14 @@ def visualize_ner_doc(doc, language, select=None, colors=None):
             if not rtl:
                 to_add = Span(document, found_indexes[0], found_indexes[-1] + 1, ent.type)
             else:  # RTL languages need the override char to flip order
-                to_add = Span(document, found_indexes[0], found_indexes[-1] + 1, RTL_OVERRIDE + ent.type[::-1])
+                to_add = Span(document, found_indexes[0], found_indexes[-1] + 1, rtl_label(ent.type))
             display_ents.append(to_add)
         document.set_ents(display_ents)
         documents.append(document)
 
     # Visualize doc objects
-    visualization_options = {"ents": select}
+    # displacy only displays the entities whose labels are in "ents", so for RTL these must match the labels used above
+    visualization_options = {"ents": [rtl_label(x) for x in select] if rtl and select else select}
     if colors:
         visualization_options["colors"] = visualization_colors
     for document in documents:
