@@ -5,6 +5,8 @@ Test the error breakdown of stanza/utils/constituency/analyze_errors.py
 import random
 
 import pytest
+import torch
+from torch import nn
 
 from stanza.models.constituency import tree_reader
 from stanza.models.constituency.parse_tree import Tree
@@ -75,6 +77,7 @@ def test_label():
     assert stats.categories["extra"] == {"label": 1}
     assert stats.label_errors == {("ADJP", "ADVP"): 1}
     assert stats.label_error_tags[("ADJP", "ADVP")] == {"JJ/JJ": 1}
+    assert stats.label_error_relabels == {("ADJP", "JJ", "JJ", "ADVP"): 1}
 
 def test_label_error_tags():
     """
@@ -300,3 +303,39 @@ def test_report_cosines():
     assert "| some flips | 4 | 0.450 |" in report
     assert "| 50.0% | 0.0% |" in report
     assert "| no flips | 0 | - |" in report
+
+def test_error_relabels(pretrain_file):
+    """
+    The label errors become relabels in the orientation of the model, skipping labels the model cannot build
+    """
+    label_errors = {("VP", "VBP", "NP", "NP"): 2, ("VP", "VBP", "NP", "ADVP"): 1, ("NP", "DT", "NN", "ADJP"): 1, ("S", "NP", "VP", "ROOT"): 1}
+    model = build_model(pretrain_file, '--max_label_composition', 'film')
+    # ADJP is not one of the test model's labels, and ROOT is never used
+    assert analyze_errors.error_relabels(model, label_errors) == {("VP", "VBP"): ["NP", "ADVP"]}
+    # a reversed model starts from the last child
+    model = build_model(pretrain_file, '--max_label_composition', 'film', '--reversed')
+    assert analyze_errors.error_relabels(model, label_errors) == {("VP", "NP"): ["NP", "ADVP"]}
+
+def test_can_relabel(pretrain_file):
+    assert not analyze_errors.can_relabel(build_model(pretrain_file, '--constituency_composition', 'MAX'))
+    assert analyze_errors.can_relabel(build_model(pretrain_file, '--max_label_composition', 'film'))
+    assert analyze_errors.can_relabel(build_model(pretrain_file, '--constituency_composition', 'BILSTM'))
+
+def test_relabel_cosines(pretrain_file):
+    model = build_model(pretrain_file, '--max_label_composition', 'film')
+    trees = tree_reader.read_trees(CORRECT_ATTACH + "\n" + WRONG_ATTACH)
+    relabels = {("VP", "VB"): ["NP", "ADVP"]}
+    # the label vectors start at 0, so the relabeled nodes compose to the same vector
+    cosines = analyze_errors.relabel_cosines(model, trees, relabels, 5, 100, random.Random(1234))
+    assert len(cosines) == 4
+    assert all(abs(x - 1.0) < 1e-5 for x in cosines)
+
+    with torch.no_grad():
+        nn.init.normal_(model.max_label_shift.weight)
+        nn.init.normal_(model.max_label_scale.weight)
+    cosines = analyze_errors.relabel_cosines(model, trees, relabels, 5, 100, random.Random(1234))
+    assert len(cosines) == 4
+    assert all(-1.0001 <= x < 0.9999 for x in cosines)
+
+    # the cap on relabelings per tree
+    assert len(analyze_errors.relabel_cosines(model, trees, relabels, 1, 100, random.Random(1234))) == 2

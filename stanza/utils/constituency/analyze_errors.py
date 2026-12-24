@@ -52,7 +52,11 @@ similar the composed embeddings of the gold and the corrupted
 constituents are, for two sets of flips applied to the gold trees:
 the binary node patterns of the training trees (--train_file), as
 used by the contrastive loss, and the single node errors found in the
-predicted trees.  The model composes the trees with the tags of the
+predicted trees.  If the model's composition uses the label, such as
+with --max_label_composition film, it also compares gold nodes with
+relabeled versions of them, for the relabelings of the training trees
+which the relabel contrastive loss uses, and for the label errors found
+in the predicted trees.  The model composes the trees with the tags of the
 gold trees, which may differ from the tags it was trained with if
 the training used retagging.
 
@@ -108,6 +112,9 @@ class ErrorStats:
         self.label_errors = Counter()
         # for each (gold label, predicted label), the gold and predicted tags of the first word
         self.label_error_tags = defaultdict(Counter)
+        # (gold label, first child label, last child label, predicted label) of each label error,
+        # for relabeling gold trees the same way in either direction
+        self.label_error_relabels = Counter()
         self.gold_tagset = set()
         self.pred_tags_in_gold_tagset = 0
         # (parent, binary, left, right, should_nest) for each single node error
@@ -331,6 +338,8 @@ def analyze_pair(gold, pred, stats, tree_idx=None, examples=None, pred_idx=0):
         for gold_bracket, pred_bracket in zip(missing_brackets, extra_by_span.get(bracket_span, ())):
             stats.label_errors[(gold_bracket.node.label, pred_bracket.node.label)] += 1
             first_word = gold_bracket.node.start_index
+            gold_children = gold_bracket.node.children
+            stats.label_error_relabels[(gold_bracket.node.label, gold_children[0].label, gold_children[-1].label, pred_bracket.node.label)] += 1
             stats.label_error_tags[(gold_bracket.node.label, pred_bracket.node.label)]["%s/%s" % (gold_tags[first_word], pred_tags[first_word])] += 1
             label_matched.add(id(gold_bracket.node))
             label_matched.add(id(pred_bracket.node))
@@ -407,34 +416,81 @@ def flip_cosines(model, trees, edits, max_flips_per_tree, batch_size, rng):
         flips = tree.missing_node_flips(edits)
         if len(flips) > max_flips_per_tree:
             flips = rng.sample(flips, max_flips_per_tree)
-        items.extend((tree, flip) for flip in flips)
+        items.extend((tree, tree.apply_missing_node_flip(flip), model.step_path(tree, flip.path)) for flip in flips)
+    return pair_cosines(model, items, batch_size)
 
+def relabel_cosines(model, trees, relabels, max_flips_per_tree, batch_size, rng):
+    """
+    Return the cosine between the gold and relabeled node for relabelings of each tree
+
+    relabels is a map from (label, first child label) to new labels,
+    as from build_contrastive_relabels.  For each tree, up to
+    max_flips_per_tree of the relabelings are used, chosen at random.
+    The trees have to be in the orientation of the model.  The nodes are
+    composed the same way as in relabel_contrastive_loss, but with the
+    dropout turned off.
+    """
+    items = []
+    for tree in trees:
+        flips = tree.relabel_flips(relabels)
+        if len(flips) > max_flips_per_tree:
+            flips = rng.sample(flips, max_flips_per_tree)
+        items.extend((tree, tree.apply_relabel_flip(flip), flip.path) for flip in flips)
+    return pair_cosines(model, items, batch_size)
+
+def pair_cosines(model, items, batch_size):
+    """
+    Return the cosine between the composed gold and corrupted subtrees of each item
+
+    Each item is (gold tree, corrupted tree, path), where path leads to
+    the subtree to compose in both trees
+    """
     model.eval()
     cosines = []
     with torch.no_grad():
         for start in range(0, len(items), batch_size):
             batch = items[start:start+batch_size]
-            batch_trees = list({id(tree): tree for tree, _ in batch}.values())
+            batch_trees = list({id(tree): tree for tree, _, _ in batch}.values())
             word_queues = model.initial_word_queues([list(tree.yield_preterminals()) for tree in batch_trees])
             queue_map = {id(tree): queue for tree, queue in zip(batch_trees, word_queues)}
 
-            queues = []
-            gold_subtrees = []
-            corrupted_subtrees = []
-            offsets = []
-            for tree, flip in batch:
-                corrupted = tree.apply_missing_node_flip(flip)
-                path = model.step_path(tree, flip.path)
-                queues.append(queue_map[id(tree)])
-                gold_subtrees.append(tree.follow_path(path))
-                corrupted_subtrees.append(corrupted.follow_path(path))
-                offsets.append(parser_training.words_before_path(tree, path))
+            queues = [queue_map[id(tree)] for tree, _, _ in batch]
+            gold_subtrees = [tree.follow_path(path) for tree, _, path in batch]
+            corrupted_subtrees = [corrupted.follow_path(path) for _, corrupted, path in batch]
+            offsets = [parser_training.words_before_path(tree, path) for tree, _, path in batch]
 
             composed = model.compose_subtrees(queues + queues, gold_subtrees + corrupted_subtrees, offsets + offsets)
             composed = torch.stack([x.tree_hx.reshape(-1) for x in composed])
             gold, corrupted = composed[:len(batch)], composed[len(batch):]
             cosines.extend(torch.nn.functional.cosine_similarity(gold, corrupted, dim=1).tolist())
     return cosines
+
+def error_relabels(model, label_error_relabels):
+    """
+    Turn the label errors into relabels for relabel_flips, in the orientation of the model
+
+    A label error was a gold node with a given first and last child
+    predicted with another label.  For a reversed model, the last child
+    comes first.  Root labels, and labels the model cannot build, are
+    skipped, as in build_contrastive_relabels.
+    """
+    relabels = defaultdict(list)
+    for (gold_label, first_child, last_child, pred_label) in label_error_relabels:
+        if gold_label in model.root_labels or pred_label in model.root_labels:
+            continue
+        if (pred_label,) not in model.constituent_open_map:
+            continue
+        key = (gold_label, last_child if model.reverse_sentence else first_child)
+        if pred_label not in relabels[key]:
+            relabels[key].append(pred_label)
+    return dict(relabels)
+
+def can_relabel(model):
+    """
+    Whether relabeled nodes can be compared with this model, the same conditions as build_contrastive_relabels
+    """
+    return (model.transition_scheme in (TransitionScheme.IN_ORDER, TransitionScheme.TOP_DOWN) and
+            model.composition_uses_label())
 
 def format_table(header, rows):
     lines = ["| " + " | ".join(header) + " |",
@@ -663,8 +719,8 @@ def main(args=None):
         flip_trees = gold_trees
 
     results = []
-    if args.train_file is not None:
-        train_trees = tree_reader.read_treebank(args.train_file)
+    train_trees = tree_reader.read_treebank(args.train_file) if args.train_file is not None else None
+    if train_trees is not None:
         train_edits = parser_training.build_contrastive_edits(model, train_trees, {'contrastive_weight': 1.0, 'contrastive_min_count': args.min_count})
         if train_edits is None:
             train_edits = Tree.prepare_flip_edits([])
@@ -675,6 +731,15 @@ def main(args=None):
         error_edits = [mirror_edit(edit) for edit in error_edits]
     error_edits = Tree.prepare_flip_edits(usable_edits(model, error_edits))
     results.append(("single node errors", flip_cosines(model, flip_trees, error_edits, args.max_flips_per_tree, args.batch_size, rng)))
+
+    if can_relabel(model):
+        if train_trees is not None:
+            train_relabels = parser_training.build_contrastive_relabels(model, train_trees, {'contrastive_relabel_weight': 1.0, 'contrastive_min_count': args.min_count})
+            results.append(("training relabels", relabel_cosines(model, flip_trees, train_relabels or {}, args.max_flips_per_tree, args.batch_size, rng)))
+        relabels = error_relabels(model, stats.label_error_relabels)
+        results.append(("label errors", relabel_cosines(model, flip_trees, relabels, args.max_flips_per_tree, args.batch_size, rng)))
+    else:
+        logger.info("Not comparing relabeled nodes, as the model's composition does not use the label or its transition scheme builds unary chains in one step")
 
     print()
     print(report_cosines(results, args.margins))
