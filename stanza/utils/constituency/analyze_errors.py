@@ -15,6 +15,12 @@ both the gold and the predicted trees, in the same order:
 
   python3 -m stanza.utils.constituency.analyze_errors id_icon_dev.orig.mrg id_icon_dev.pred.mrg
 
+With several predicted files, such as from the models of several
+seeds, the counts are totals over all of them, which are less noisy
+than the counts of any one model.  A table of the F1 and the missing
+brackets of each file comes first.  Every predicted file is compared
+to the same gold trees.
+
 Each bracket in only one of the two trees is put in the first of these
 categories which fits:
 
@@ -113,6 +119,36 @@ class ErrorStats:
         self.divergences = Counter()
         self.divergence_labels = defaultdict(Counter)
         self.unknown_divergences = Counter()
+
+    def f1(self):
+        precision = self.matched_brackets / self.pred_brackets if self.pred_brackets else 0.0
+        recall = self.matched_brackets / self.gold_brackets if self.gold_brackets else 0.0
+        return 2 * precision * recall / (precision + recall) if precision + recall > 0 else 0.0
+
+    def merge(self, other):
+        """
+        Add the counts of other to these counts
+        """
+        for key, value in vars(other).items():
+            mine = getattr(self, key)
+            if isinstance(value, int):
+                setattr(self, key, mine + value)
+            elif isinstance(value, set):
+                mine.update(value)
+            else:
+                merge_counts(mine, value)
+
+def merge_counts(mine, theirs):
+    """
+    Add a Counter, or a dict of Counters to any depth, into another of the same shape
+    """
+    if isinstance(theirs, Counter):
+        mine.update(theirs)
+        return
+    for key, value in theirs.items():
+        if key not in mine:
+            mine[key] = Counter() if isinstance(value, Counter) else defaultdict(Counter)
+        merge_counts(mine[key], value)
 
 def collect_brackets(tree):
     """
@@ -231,17 +267,19 @@ class ExampleCollector:
             if idx < self.num_examples:
                 examples[idx] = example
 
-# an example of a bracket error: the tree it is in, and the label and span of the bracket
-BracketExample = namedtuple('BracketExample', ['tree_idx', 'label', 'start', 'end'])
-# an example of a first divergence: the tree it is in, and the FirstDivergence
-DivergenceExample = namedtuple('DivergenceExample', ['tree_idx', 'divergence'])
+# an example of a bracket error: the tree it is in, the label and span
+# of the bracket, and which of the predicted files the tree is from
+BracketExample = namedtuple('BracketExample', ['tree_idx', 'label', 'start', 'end', 'pred_idx'], defaults=[0])
+# an example of a first divergence: the tree it is in, the FirstDivergence,
+# and which of the predicted files the tree is from
+DivergenceExample = namedtuple('DivergenceExample', ['tree_idx', 'divergence', 'pred_idx'], defaults=[0])
 
-def analyze_pair(gold, pred, stats, tree_idx=None, examples=None):
+def analyze_pair(gold, pred, stats, tree_idx=None, examples=None, pred_idx=0):
     """
     Add the brackets and errors of one gold and predicted tree to stats
 
     If examples is an ExampleCollector, the errors are also added to it
-    as examples, using tree_idx to refer to the trees
+    as examples, using tree_idx and pred_idx to refer to the trees
     """
     gold_tags = [x.label for x in gold.yield_preterminals()]
     pred_tags = [x.label for x in pred.yield_preterminals()]
@@ -279,7 +317,7 @@ def analyze_pair(gold, pred, stats, tree_idx=None, examples=None):
         if first_error == "UNKNOWN":
             stats.unknown_divergences[divergence.kind.name] += 1
         if examples is not None:
-            examples.add(("divergence", divergence.kind.name), DivergenceExample(tree_idx, divergence))
+            examples.add(("divergence", divergence.kind.name), DivergenceExample(tree_idx, divergence, pred_idx))
 
     # brackets over the same span with different labels are label errors
     missing_by_span = defaultdict(list)
@@ -323,14 +361,19 @@ def analyze_pair(gold, pred, stats, tree_idx=None, examples=None):
             stats.categories[side][category] += 1
             stats.labels[side][category][bracket.node.label] += 1
             if examples is not None:
-                examples.add((side, category), BracketExample(tree_idx, bracket.node.label, bracket.node.start_index, bracket.node.end_index))
+                examples.add((side, category), BracketExample(tree_idx, bracket.node.label, bracket.node.start_index, bracket.node.end_index, pred_idx))
 
-def analyze_treebank(gold_trees, pred_trees, examples=None):
+def analyze_treebank(gold_trees, pred_trees, examples=None, pred_idx=0):
+    """
+    Return the ErrorStats of one set of predicted trees against the gold trees
+
+    pred_idx says which predicted file the trees came from, for the examples
+    """
     if len(gold_trees) != len(pred_trees):
         raise ValueError("Got %d gold trees and %d predicted trees" % (len(gold_trees), len(pred_trees)))
     stats = ErrorStats()
     for tree_idx, (gold, pred) in enumerate(zip(gold_trees, pred_trees)):
-        analyze_pair(gold, pred, stats, tree_idx, examples)
+        analyze_pair(gold, pred, stats, tree_idx, examples, pred_idx)
     # this needs the whole gold tagset
     for pred in pred_trees:
         stats.pred_tags_in_gold_tagset += sum(x.label in stats.gold_tagset for x in pred.yield_preterminals())
@@ -411,7 +454,7 @@ def report_errors(stats, num_labels, num_patterns):
 
     precision = stats.matched_brackets / stats.pred_brackets if stats.pred_brackets else 0.0
     recall = stats.matched_brackets / stats.gold_brackets if stats.gold_brackets else 0.0
-    f1 = 2 * precision * recall / (precision + recall) if precision + recall > 0 else 0.0
+    f1 = stats.f1()
     rows = [("trees", stats.trees),
             ("trees exactly correct", "%d (%s)" % (stats.trees_correct, percent(stats.trees_correct, stats.trees))),
             ("tag accuracy", percent(stats.tags_correct, stats.tags)),
@@ -461,6 +504,17 @@ def report_errors(stats, num_labels, num_patterns):
 
     return "\n\n".join(sections)
 
+def report_files(pred_files, file_stats):
+    """
+    A table of the F1 and the missing brackets of each category for each predicted file
+    """
+    header = ("predicted file", "F1", "trees exactly correct") + tuple("missing " + category for category in CATEGORIES)
+    rows = []
+    for pred_file, stats in zip(pred_files, file_stats):
+        rows.append((pred_file, "%.4f" % stats.f1(), stats.trees_correct) +
+                    tuple(stats.categories["missing"][category] for category in CATEGORIES))
+    return "## Each predicted file\n\n" + format_table(header, rows)
+
 def report_cosines(results, margins):
     header = ("flips", "count", "mean", "10%", "50%", "90%") + tuple("below %g" % margin for margin in margins)
     rows = []
@@ -503,9 +557,13 @@ def format_example(header, sentence, gold, pred):
                       "```",
                       ""])
 
-def write_examples(filename, examples, gold_trees, pred_trees):
+def write_examples(filename, examples, gold_trees, pred_treebanks, pred_files=None):
     """
     Write the examples of each kind of error as markdown, with the gold and predicted trees
+
+    pred_treebanks is a list of the predicted treebanks, which
+    pred_idx of the examples refers to.  If there is more than one,
+    the example headers name the file from pred_files.
 
     Bracket errors show the sentence with the bracket marked.  First
     divergences show the sentence with a | where the transitions first
@@ -515,7 +573,7 @@ def write_examples(filename, examples, gold_trees, pred_trees):
     keys = [(side, category) for side in ("missing", "extra") for category in CATEGORIES]
     keys += [("divergence", kind.name) for kind in error_analysis_in_order.Divergence]
     for key in keys:
-        key_examples = sorted(examples.examples.get(key, []), key=lambda x: x.tree_idx)
+        key_examples = sorted(examples.examples.get(key, []), key=lambda x: (x.tree_idx, x.pred_idx))
         if not key_examples:
             continue
         side, name = key
@@ -526,15 +584,18 @@ def write_examples(filename, examples, gold_trees, pred_trees):
         lines = ["## " + title, ""]
         for example in key_examples:
             gold = gold_trees[example.tree_idx]
-            pred = pred_trees[example.tree_idx]
+            pred = pred_treebanks[example.pred_idx][example.tree_idx]
             words = gold.leaf_labels()
+            tree_name = "tree %d" % example.tree_idx
+            if len(pred_treebanks) > 1:
+                tree_name += " of %s" % (pred_files[example.pred_idx] if pred_files else example.pred_idx)
             if side == "divergence":
                 num_words = words_before_divergence(gold, example.divergence)
                 sentence = " ".join(words[:num_words] + ["|"] + words[num_words:])
-                header = "tree %d: %s %s" % (example.tree_idx, name, example.divergence.label)
+                header = "%s: %s %s" % (tree_name, name, example.divergence.label)
             else:
                 sentence = mark_span(words, example.start, example.end, example.label)
-                header = "tree %d: %s over words %d-%d" % (example.tree_idx, example.label, example.start, example.end - 1)
+                header = "%s: %s over words %d-%d" % (tree_name, example.label, example.start, example.end - 1)
             lines.append(format_example(header, sentence, gold, pred))
         sections.append("\n".join(lines))
     with open(filename, "w", encoding="utf-8") as fout:
@@ -551,7 +612,7 @@ def load_model(args):
 def parse_args(args=None):
     parser = argparse.ArgumentParser(description="Break down the errors of a constituency parser on a treebank")
     parser.add_argument('gold_file', help='The gold trees, such as the .orig.mrg from --mode predict')
-    parser.add_argument('pred_file', help='The predicted trees, in the same order, such as the .pred.mrg from --mode predict')
+    parser.add_argument('pred_files', nargs='+', help='The predicted trees, in the same order, such as the .pred.mrg from --mode predict.  With more than one, such as the models of several seeds, the counts are totals over all of them')
     parser.add_argument('--num_labels', type=int, default=5, help='How many labels to list for each error category')
     parser.add_argument('--num_patterns', type=int, default=20, help='How many label errors and single node errors to list')
     parser.add_argument('--examples_file', default=None, help='Write random examples of each kind of error to this file, as markdown')
@@ -574,12 +635,21 @@ def main(args=None):
     args = parse_args(args)
 
     gold_trees = tree_reader.read_treebank(args.gold_file)
-    pred_trees = tree_reader.read_treebank(args.pred_file)
+    pred_treebanks = [tree_reader.read_treebank(pred_file) for pred_file in args.pred_files]
     examples = ExampleCollector(args.num_examples, random.Random(args.seed)) if args.examples_file else None
-    stats = analyze_treebank(gold_trees, pred_trees, examples)
+    file_stats = [analyze_treebank(gold_trees, pred_trees, examples, pred_idx)
+                  for pred_idx, pred_trees in enumerate(pred_treebanks)]
+    stats = ErrorStats()
+    for one_stats in file_stats:
+        stats.merge(one_stats)
+    if len(file_stats) > 1:
+        print(report_files(args.pred_files, file_stats))
+        print()
+        print("The rest of the counts are totals over the %d predicted files" % len(file_stats))
+        print()
     print(report_errors(stats, args.num_labels, args.num_patterns))
     if examples is not None:
-        write_examples(args.examples_file, examples, gold_trees, pred_trees)
+        write_examples(args.examples_file, examples, gold_trees, pred_treebanks, args.pred_files)
         logger.info("Wrote examples of each kind of error to %s", args.examples_file)
 
     if args.model is None:

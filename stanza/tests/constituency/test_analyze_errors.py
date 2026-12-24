@@ -194,7 +194,7 @@ def test_write_examples(tmp_path):
     assert len(examples.examples[("divergence", "MISSING_OPEN")]) == 1
 
     filename = tmp_path / "examples.md"
-    analyze_errors.write_examples(filename, examples, gold_trees, pred_trees)
+    analyze_errors.write_examples(filename, examples, gold_trees, [pred_trees])
     with open(filename, encoding="utf-8") as fin:
         text = fin.read()
     assert "## Missing single node: 1 examples of 1" in text
@@ -213,6 +213,62 @@ def test_main_examples(tmp_path):
     pred_file.write_text(WRONG_ATTACH + "\n", encoding="utf-8")
     analyze_errors.main([str(gold_file), str(pred_file), '--examples_file', str(examples_file)])
     assert "## Missing single node" in examples_file.read_text(encoding="utf-8")
+
+def test_merge_stats():
+    """
+    Merging the stats of two predicted files gives the totals of both
+    """
+    first = analyze(CORRECT_ATTACH, WRONG_ATTACH)
+    second = analyze(WRONG_ATTACH, CORRECT_ATTACH)
+    both = analyze_errors.ErrorStats()
+    both.merge(first)
+    both.merge(second)
+    assert both.trees == 2
+    assert both.gold_brackets == first.gold_brackets + second.gold_brackets
+    assert both.matched_brackets == first.matched_brackets + second.matched_brackets
+    assert both.categories["missing"] == {"single node": 1}
+    assert both.categories["extra"] == {"single node": 1}
+    assert both.labels["missing"]["single node"] == {"NP": 1}
+    assert both.single_nodes == {("VP", "NP", "NP", "PP", True): 1, ("VP", "NP", "NP", "PP", False): 1}
+    assert both.divergences == {"MISSING_OPEN": 1, "EXTRA_OPEN": 1}
+    assert both.divergence_labels["EXTRA_OPEN"] == {"NP": 1}
+    # merging does not change the stats which were merged
+    assert first.trees == 1
+    assert first.categories["extra"] == {}
+
+def test_main_several_files(tmp_path, capsys):
+    """
+    Several predicted files are compared to the same gold trees, and the counts are totals
+    """
+    gold_file = tmp_path / "gold.mrg"
+    pred_files = [tmp_path / "pred1.mrg", tmp_path / "pred2.mrg"]
+    examples_file = tmp_path / "examples.md"
+    gold_file.write_text(CORRECT_ATTACH + "\n", encoding="utf-8")
+    pred_files[0].write_text(WRONG_ATTACH + "\n", encoding="utf-8")
+    pred_files[1].write_text(CORRECT_ATTACH + "\n", encoding="utf-8")
+    analyze_errors.main([str(gold_file)] + [str(x) for x in pred_files] + ['--examples_file', str(examples_file)])
+    output = capsys.readouterr().out
+    assert "## Each predicted file" in output
+    assert "| %s | 0.9474 | 0 | 0 | 0 | 0 | 1 | 0 |" % pred_files[0] in output
+    assert "| %s | 1.0000 | 1 | 0 | 0 | 0 | 0 | 0 |" % pred_files[1] in output
+    assert "totals over the 2 predicted files" in output
+    assert "| trees | 2 |" in output
+    assert "| single node | 1 | 100.0% | NP 1 |" in output
+    # the example names the file it came from
+    assert "### tree 0 of %s: NP over words 4-6" % pred_files[0] in examples_file.read_text(encoding="utf-8")
+
+def test_main_one_file(tmp_path, capsys):
+    """
+    With one predicted file, there is no table of files
+    """
+    gold_file = tmp_path / "gold.mrg"
+    pred_file = tmp_path / "pred.mrg"
+    gold_file.write_text(CORRECT_ATTACH + "\n", encoding="utf-8")
+    pred_file.write_text(WRONG_ATTACH + "\n", encoding="utf-8")
+    analyze_errors.main([str(gold_file), str(pred_file)])
+    output = capsys.readouterr().out
+    assert "## Each predicted file" not in output
+    assert "| trees | 1 |" in output
 
 def test_mirror_edit():
     assert analyze_errors.mirror_edit(("VP", "NP", "NP", "PP")) == ("VP", "NP", "PP", "NP")
