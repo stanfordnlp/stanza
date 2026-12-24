@@ -35,6 +35,29 @@ RINNA_MODELS = ("rinna/japanese-roberta-base",)
 
 SPACE_MARKER = "\u2581"
 
+# Transformers pretrained on lowercased text whose tokenizers keep the
+# case of the text, such as the byte-level BPE of a RoBERTa model.
+# Capitalized words would become pieces which the transformer rarely or
+# never saw while pretraining, so these tokenizers lowercase the text
+# first.  See lowercase_input
+LOWERCASE_MODELS = ("jkeruotis/LitBERTa-uncased",)
+
+def lowercase_input(tokenizer, model_name):
+    """
+    Add lowercasing to the start of the tokenizer's normalizer, for the transformers in LOWERCASE_MODELS
+    """
+    if model_name not in LOWERCASE_MODELS:
+        return
+    backend = getattr(tokenizer, "backend_tokenizer", None)
+    if backend is None:
+        raise ValueError("%s is pretrained on lowercased text, but its tokenizer has no tokenizers backend to lowercase with" % model_name)
+    from tokenizers import normalizers
+
+    if backend.normalizer is None:
+        backend.normalizer = normalizers.Lowercase()
+    else:
+        backend.normalizer = normalizers.Sequence([normalizers.Lowercase(), backend.normalizer])
+
 def is_rinna_model(model_name):
     return model_name in RINNA_MODELS
 
@@ -531,6 +554,7 @@ def load_tokenizer(model_name, tokenizer_kwargs=None, local_files_only=False):
                 use_tokenizer_json_pipeline(bert_tokenizer, file_tokenizer, model_name)
             else:
                 repair_vocab_file_model(bert_tokenizer, model_name, local_files_only)
+        lowercase_input(bert_tokenizer, model_name)
         # transformers 5.27.1 builds a tokenizer even when the model has no
         # vocabulary file for its tokenizer class, such as
         # altsoph/bert-base-ancientgreek-uncased, which has no tokenizer
