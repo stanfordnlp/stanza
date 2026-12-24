@@ -41,8 +41,8 @@ def visualize_ner_doc(doc, language, select=None, colors=None):
     represented as a string (ex: "blue"), a color hex value (ex: #aa9cfc), or as a linear gradient of color
     values (ex: "linear-gradient(90deg, #aa9cfc, #fc9ce7)").
 
-    Do not change the 'rtl_clr_adjusted' argument; it is used for ensuring that the visualize_strings function
-    works properly on rtl languages.
+    For right-to-left languages, 'select' and 'colors' use the same NER tags as for any other language, such as "PER".
+    The tags are converted internally to display correctly in right-to-left text.
     """
     model, documents, visualization_colors = spacy.blank('en'), [], copy.deepcopy(colors)  # blank model, spacy is only used for visualization purposes
     sentences, rtl = doc.sentences, is_right_to_left(language)
