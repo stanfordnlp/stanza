@@ -552,7 +552,16 @@ class TestTagger:
 
 
     def test_with_bert(self, tmp_path, wordvec_pretrain_file):
-        self.run_training(tmp_path, wordvec_pretrain_file, TRAIN_DATA, DEV_DATA, extra_args=['--bert_model', 'hf-internal-testing/tiny-bert'])
+        trainer = self.run_training(tmp_path, wordvec_pretrain_file, TRAIN_DATA, DEV_DATA, extra_args=['--bert_model', 'hf-internal-testing/tiny-bert'])
+        assert trainer.model.bert_layer_mix.in_features == 4
+
+    def test_with_bert_original(self, tmp_path, wordvec_pretrain_file):
+        """
+        --bert_hidden_layers_original uses the unweighted average of three layers, as models saved without bert_hidden_layers do
+        """
+        trainer = self.run_training(tmp_path, wordvec_pretrain_file, TRAIN_DATA, DEV_DATA, extra_args=['--bert_model', 'hf-internal-testing/tiny-bert', '--bert_hidden_layers_original'])
+        assert trainer.args['bert_hidden_layers'] is None
+        assert trainer.model.bert_layer_mix is None
 
     def test_with_bert_nlayers(self, tmp_path, wordvec_pretrain_file):
         self.run_training(tmp_path, wordvec_pretrain_file, TRAIN_DATA, DEV_DATA, extra_args=['--bert_model', 'hf-internal-testing/tiny-bert', '--bert_hidden_layers', '2'])
