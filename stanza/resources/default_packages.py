@@ -840,6 +840,16 @@ TRANSFORMERS = {
     # xlm-roberta-large      95.20          92.73          85.50     80.75
     "ka": "FacebookAI/xlm-roberta-large",
 
+    # ALKSNIS results, 1 run each, dev / test
+    #   transformer         POS              depparse
+    #   litlat-bert         95.86 / 95.97    91.36 / 91.35
+    #   xlm-roberta-large   95.14 / 95.78    90.00 / 90.34
+    #   LitBERTa-uncased    94.69 / 95.14    88.38 / 88.09
+    #   no transformer      92.29 / 93.13    83.43 / 83.56
+    # litlat-bert is ahead on both tasks, and xlm-roberta-large
+    # is also much slower on the same hardware
+    "lt": "EMBEDDIA/litlat-bert",
+
     # LVTB results, 1 run each, dev / test
     #   transformer         POS              depparse
     #   lv-roberta-base     94.35 / 93.77    92.85 / 92.88
