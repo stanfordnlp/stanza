@@ -1193,6 +1193,11 @@ TRANSFORMER_NICKNAMES = {
     # tr
     "dbmdz/bert-base-turkish-128k-cased": "turkish-bert",
 
+    # uk
+    "benjamin/roberta-large-wechsel-ukrainian":           "wechsel-uk-roberta-large",
+    "benjamin/roberta-base-wechsel-ukrainian":            "wechsel-uk-roberta-base",
+    "lang-uk/electra-base-ukrainian-cased-discriminator": "lang-uk-electra-base",
+
     # vi
     "vinai/phobert-base": "phobert-base",
     "vinai/phobert-large": "phobert-large",
