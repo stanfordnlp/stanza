@@ -7,19 +7,95 @@ contrastive loss (--contrastive_weight) corrupts trees by removing or
 adding a single binary node, which only helps if errors of that kind
 are a large part of what the parser gets wrong.
 
-First write the predicted trees with the parser.  --mode predict writes
-both the gold and the predicted trees, in the same order:
+How to run it
+-------------
 
-  python3 -m stanza.models.constituency_parser --mode predict --eval_file data/constituency/id_icon_dev.mrg \\
-      --save_name saved_models/constituency/id_icon_charlm_constituency.pt --predict_dir . --predict_file id_icon_dev
+1. Write the predicted trees of a trained model on the dev set.
 
-  python3 -m stanza.utils.constituency.analyze_errors id_icon_dev.orig.mrg id_icon_dev.pred.mrg
+   run_constituency.py with --score_dev runs only the dev step for a
+   model which is already trained.  Give it the same flags as the
+   training run, so that the save_name expands to the same model, and
+   add --predict_dir and --predict_file.  --force and --epochs do
+   nothing when scoring, so they can be left out:
 
-With several predicted files, such as from the models of several
-seeds, the counts are totals over all of them, which are less noisy
-than the counts of any one model.  A table of the F1 and the missing
-brackets of each file comes first.  Every predicted file is compared
-to the same gold trees.
+     python3 stanza/utils/training/run_constituency.py id_icon --use_bert --use_peft --stage1_bert_finetune \\
+         --save_name id.{contrastive}.{seed}.pt --seed 1001 \\
+         --max_label_composition film --contrastive_relabel_weight 1.0 --contrastive_margin 0.0 \\
+         --score_dev --predict_dir predictions --predict_file id_icon_dev.rel1m0c5.1001
+
+   That loads saved_models/constituency/id.rel1m0c5.1001.pt and writes
+   two files with the trees in the same order:
+     predictions/id_icon_dev.rel1m0c5.1001.pred.mrg   the predicted trees
+     predictions/id_icon_dev.rel1m0c5.1001.orig.mrg   the gold trees
+   If either file already exists, neither is written, and the log says
+   "Cowardly refusing to overwrite", so delete them to score again.
+
+   constituency_parser.py can do the same directly, given the model and
+   the dev file:
+
+     python3 -m stanza.models.constituency_parser --mode predict --eval_file data/constituency/id_icon_dev.mrg \\
+         --save_name saved_models/constituency/id.rel1m0c5.1001.pt \\
+         --predict_dir predictions --predict_file id_icon_dev.rel1m0c5.1001
+
+2. Break down the errors:
+
+     python3 -m stanza.utils.constituency.analyze_errors \\
+         predictions/id_icon_dev.rel1m0c5.1001.orig.mrg predictions/id_icon_dev.rel1m0c5.1001.pred.mrg
+
+   The first file is the gold trees, and the rest are predicted trees.
+
+Several models at once
+----------------------
+
+The error counts of a single model are noisy, so to compare two
+settings it is better to total the errors of every seed of each.  Score
+each seed, then give all the predicted files to one run of the script:
+
+  for seed in {1001..1005}; do
+    python3 stanza/utils/training/run_constituency.py id_icon --use_bert --use_peft --stage1_bert_finetune \\
+        --save_name id.{contrastive}.{seed}.pt --seed $seed \\
+        --max_label_composition film --contrastive_relabel_weight 1.0 --contrastive_margin 0.0 \\
+        --score_dev --predict_dir predictions --predict_file id_icon_dev.rel1m0c5.$seed
+  done
+
+  python3 -m stanza.utils.constituency.analyze_errors \\
+      predictions/id_icon_dev.rel1m0c5.1001.orig.mrg predictions/id_icon_dev.rel1m0c5.*.pred.mrg
+
+Every predicted file is compared to the same gold trees.  The .orig.mrg
+of each seed has the same gold trees, so any one of them will do.
+First comes a table with the F1 and the missing brackets of each
+category for each predicted file, which shows the spread between the
+seeds.  All of the counts after that are totals over all the files.
+Run the script once for each setting, such as film alone and film with
+the relabel loss, and compare the totals.
+
+Comparing the embeddings
+------------------------
+
+With --model and --train_file, the script also loads one model and
+measures how similar its composed gold and corrupted constituents are,
+as described below:
+
+  python3 -m stanza.utils.constituency.analyze_errors \\
+      predictions/id_icon_dev.rel1m0c5.1001.orig.mrg predictions/id_icon_dev.rel1m0c5.1001.pred.mrg \\
+      --model saved_models/constituency/id.rel1m0c5.1001.pt --train_file data/constituency/id_icon_train.mrg
+
+The model uses the pretrain and charlm files saved with it.  If those
+are somewhere else on this machine, use --wordvec_pretrain_file,
+--charlm_forward_file, and --charlm_backward_file.  With several
+predicted files, the error flips come from all of them, but the cosines
+are of the one model given.
+
+Examples of the errors
+----------------------
+
+Add --examples_file errors.md to write a few random examples of each
+kind of error, with the gold and predicted trees, to errors.md.
+--num_examples sets how many of each kind, 5 by default.  With several
+predicted files, each example names the file it came from.
+
+What it reports
+---------------
 
 Each bracket in only one of the two trees is put in the first of these
 categories which fits:
@@ -62,8 +138,11 @@ the training used retagging.
 
 The output is markdown tables, for pasting into an issue or notes.
 
-With --examples_file, a few random examples of each kind of error are
-also written to that file, with the gold and predicted trees.
+The predicted trees from --mode predict have the tags which the parser
+used, which may come from a retagger with a different tagset than the
+gold trees.  Then the tag accuracy means nothing, and the report says
+so.  The first word tags of the label errors are still useful, as they
+show which tags the parser saw.
 """
 
 import argparse
@@ -666,7 +745,7 @@ def load_model(args):
     return trainer.model
 
 def parse_args(args=None):
-    parser = argparse.ArgumentParser(description="Break down the errors of a constituency parser on a treebank")
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('gold_file', help='The gold trees, such as the .orig.mrg from --mode predict')
     parser.add_argument('pred_files', nargs='+', help='The predicted trees, in the same order, such as the .pred.mrg from --mode predict.  With more than one, such as the models of several seeds, the counts are totals over all of them')
     parser.add_argument('--num_labels', type=int, default=5, help='How many labels to list for each error category')
@@ -674,9 +753,9 @@ def parse_args(args=None):
     parser.add_argument('--examples_file', default=None, help='Write random examples of each kind of error to this file, as markdown')
     parser.add_argument('--num_examples', type=int, default=5, help='How many examples of each kind of error to write')
 
-    parser.add_argument('--model', default=None, help='A parser model, to compare the cosines of gold and corrupted constituents')
-    parser.add_argument('--train_file', default=None, help='The training trees, for the binary node patterns the contrastive loss uses')
-    parser.add_argument('--min_count', type=int, default=5, help='How many times a binary node pattern of the training trees must occur, as in --contrastive_min_count')
+    parser.add_argument('--model', default=None, help='A parser model, such as saved_models/constituency/id.rel1m0c5.1001.pt, to compare the cosines of gold and corrupted constituents')
+    parser.add_argument('--train_file', default=None, help='The training trees, such as data/constituency/id_icon_train.mrg, for the binary node patterns and relabelings the contrastive losses use')
+    parser.add_argument('--min_count', type=int, default=5, help='How many times a binary node pattern or a label after a first child must occur in the training trees, as in --contrastive_min_count')
     parser.add_argument('--max_flips_per_tree', type=int, default=5, help='How many flips to use at most for each tree')
     parser.add_argument('--margins', type=float, nargs='+', default=[0.5, 0.0], help='Report the share of cosines below each of these')
     parser.add_argument('--batch_size', type=int, default=100, help='How many flips to compose at once')

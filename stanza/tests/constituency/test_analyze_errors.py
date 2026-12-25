@@ -339,3 +339,14 @@ def test_relabel_cosines(pretrain_file):
 
     # the cap on relabelings per tree
     assert len(analyze_errors.relabel_cosines(model, trees, relabels, 1, 100, random.Random(1234))) == 2
+
+def test_help(capsys):
+    """
+    --help shows the explanation of how to run the script
+    """
+    with pytest.raises(SystemExit):
+        analyze_errors.parse_args(['--help'])
+    output = capsys.readouterr().out
+    assert "How to run it" in output
+    assert "run_constituency.py" in output
+    assert "Several models at once" in output
