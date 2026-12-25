@@ -390,18 +390,40 @@ def choose_tokenizer_charlm(short_language, dataset, charlm):
     """
     return choose_charlm(short_language, dataset, charlm, default_charlms, tokenizer_charlms)
 
+def find_arg(extra_args, flag):
+    """
+    The value given for flag in extra_args, as either --flag value or --flag=value, or None if it is not there
+    """
+    for idx, arg in enumerate(extra_args):
+        if arg == flag and idx + 1 < len(extra_args):
+            return extra_args[idx + 1]
+        if arg.startswith(flag + "="):
+            return arg[len(flag) + 1:]
+    return None
+
 def choose_transformer(short_language, command_args, extra_args, warn=True, layers=False):
     """
     Choose a transformer using the default options for this language
+
+    If layers is set, a transformer listed in TRANSFORMER_LAYERS also
+    gets its number of --bert_hidden_layers, unless one was given.
+    This applies to a transformer given with --bert_model as well as
+    to the default transformer for the language
     """
+    if command_args is None or not command_args.use_bert:
+        return []
+
     bert_args = []
-    if command_args is not None and command_args.use_bert and '--bert_model' not in extra_args:
+    bert_model = find_arg(extra_args, '--bert_model')
+    if bert_model is None:
         if short_language in TRANSFORMERS:
-            bert_args = ['--bert_model', TRANSFORMERS.get(short_language)]
-            if layers and short_language in TRANSFORMER_LAYERS and '--bert_hidden_layers' not in extra_args:
-                bert_args.extend(['--bert_hidden_layers', str(TRANSFORMER_LAYERS.get(short_language))])
+            bert_model = TRANSFORMERS.get(short_language)
+            bert_args = ['--bert_model', bert_model]
         elif warn:
             logger.error("Transformer requested, but no default transformer for %s  Specify one using --bert_model" % short_language)
+
+    if layers and bert_model in TRANSFORMER_LAYERS and find_arg(extra_args, '--bert_hidden_layers') is None:
+        bert_args.extend(['--bert_hidden_layers', str(TRANSFORMER_LAYERS.get(bert_model))])
 
     return bert_args
 

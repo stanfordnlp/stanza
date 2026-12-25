@@ -1027,10 +1027,15 @@ TRANSFORMERS = {
     "zh-hans": "hfl/chinese-electra-180g-large-discriminator",
 }
 
+# How many transformer layers the constituency parser mixes, for
+# transformers where the default of 4 is not the best choice.  Keyed by
+# the transformer, not the language, since the number belongs to the
+# model.  Only the constituency parser was tested with these numbers,
+# so the other models use their own defaults
 TRANSFORMER_LAYERS = {
     # not clear what the best number is without more experiments,
-    # but more than 4 is working better than just 4
-    "vi": 7,
+    # but more than 4 is working better than just 4 on the vi conparse
+    "vinai/phobert-large": 7,
 }
 
 # Transformers which HuggingFace has moved under an organization.  The
