@@ -498,6 +498,11 @@ optional_coref = {
 default transformers to use for various languages
 
 we try to document why we choose a particular model in each case
+
+POS scores in these comments from before the tagger defaulted to
+--bert_hidden_layers 4, such as lt and lv, used the unweighted
+average of layers -4, -3, -2.  Retraining those with the current
+default gives slightly different POS scores
 """
 TRANSFORMERS = {
     # We tested three candidate AR models on POS, Depparse, and NER
