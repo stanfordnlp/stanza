@@ -7,7 +7,22 @@ automatically fix (or at worst cover up)
 
 import os
 
+from stanza.models.ner.trainer import fix_singleton_tags
 from stanza.utils.datasets.ner.utils import convert_bio_to_json
+
+def write_sentence(fout, sentence):
+    """
+    Write one sentence, a list of (word, tag), with the tags as valid BIOES
+
+    LST20 has no S_ tag, instead using B_ for one word entities, and
+    some of its longer entities do not have an E_ at the end.
+    """
+    if len(sentence) == 0:
+        return
+    words, tags = zip(*sentence)
+    for word, tag in zip(words, fix_singleton_tags(tags)):
+        fout.write('{}\t{}\n'.format(word, tag))
+    fout.write('\n')
 
 def convert_lst20(paths, short_name, include_space_char=True):
     assert short_name == "th_lst20"
@@ -30,7 +45,7 @@ def convert_lst20(paths, short_name, include_space_char=True):
 
         with open(output_path, 'w', encoding='utf-8') as fout:
             for text in text_list:
-                lst = []
+                sentence = []
                 with open(os.path.join(input_folder, text), 'r', encoding='utf-8') as fin:
                     lines = fin.readlines()
 
@@ -67,8 +82,10 @@ def convert_lst20(paths, short_name, include_space_char=True):
                             if "_" in tag:
                                 tag = tag.replace("_", "-")
 
-                            fout.write('{}\t{}'.format(word, tag))
-                            fout.write('\n')
+                            sentence.append((word, tag))
                     else:
-                        fout.write('\n')
+                        write_sentence(fout, sentence)
+                        sentence = []
+                # the end of a file is also the end of a sentence
+                write_sentence(fout, sentence)
     convert_bio_to_json(BASE_OUTPUT_PATH, BASE_OUTPUT_PATH, short_name)

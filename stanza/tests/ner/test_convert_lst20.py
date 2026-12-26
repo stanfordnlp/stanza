@@ -44,3 +44,28 @@ def test_unusable_tags(tmp_path):
     """
     sentence = [("a", "__"), ("b", "DDEM"), ("c", "I"), ("d", "B_ABB"), ("e", "O")]
     assert get_tags(run_conversion(tmp_path, [[sentence]])) == [["O"] * 5]
+
+def test_bioes(tmp_path):
+    """
+    One word entities should be S-, and longer entities should end with E-
+    """
+    sentences = [[("a", "B_PER"), ("b", "O"), ("c", "B_ORG"), ("d", "I_ORG"), ("e", "E_ORG")],
+                 [("a", "B_DTM"), ("b", "I_DTM"), ("c", "O"), ("d", "B_LOC"), ("e", "B_LOC")]]
+    expected = [["S-PER", "O", "B-ORG", "I-ORG", "E-ORG"],
+                ["B-DTM", "E-DTM", "O", "S-LOC", "S-LOC"]]
+    assert get_tags(run_conversion(tmp_path, [sentences])) == expected
+
+def test_skip_spaces(tmp_path):
+    """
+    The tags should still be valid if the end of an entity is a skipped space
+    """
+    sentence = [("a", "B_PER"), ("_", "E_PER"), ("b", "O")]
+    result = run_conversion(tmp_path, [[sentence]], include_space_char=False)
+    assert result == [[{"text": "a", "ner": "S-PER"}, {"text": "b", "ner": "O"}]]
+
+def test_document_boundary(tmp_path):
+    """
+    Sentences from different files should not be combined
+    """
+    documents = [[[("a", "B_PER")]], [[("b", "O")]]]
+    assert sorted(get_tags(run_conversion(tmp_path, documents))) == [["O"], ["S-PER"]]
