@@ -62,10 +62,10 @@ def convert_lst20(paths, short_name, include_space_char=True):
                                         tag = "O"
                                 else:
                                     tag = "O"
-                            if "_" in tag:
-                                tag = tag.replace("_", "-")
                             if "ABB" in tag or tag == "DDEM" or tag == "I" or tag == "__":
                                 tag = "O"
+                            if "_" in tag:
+                                tag = tag.replace("_", "-")
 
                             fout.write('{}\t{}'.format(word, tag))
                             fout.write('\n')
