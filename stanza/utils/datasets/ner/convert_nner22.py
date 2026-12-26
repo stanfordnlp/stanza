@@ -43,7 +43,9 @@ def convert_nner22(paths, short_name, include_space_char=True):
                     sofar = stop
 
                     for j in range(start, stop):
-                        if j == start:
+                        if stop - start == 1:
+                            ner_tag = "S-" + ner
+                        elif j == start:
                             ner_tag = "B-" + ner
                         elif j == stop - 1:
                             ner_tag = "E-" + ner
