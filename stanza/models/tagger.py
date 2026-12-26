@@ -19,6 +19,7 @@ import numpy as np
 import torch
 from torch import nn, optim
 
+from stanza.models.common.bert_embedding import add_word_spacing_args
 from stanza.models.pos.data import Dataset, ShuffledDataset
 from stanza.models.pos.tag_columns import TAG_LINK_EMB, TAG_LINKS, build_tag_columns, set_misc_value, tag_columns_from_args
 from stanza.models.pos.trainer import Trainer
@@ -94,6 +95,7 @@ def build_argparse():
     # unlike the much larger layers before it
     parser.add_argument('--bert_hidden_layers', type=int, default=4, help="How many layers of hidden state to use from the transformer, with a learned weight for each")
     parser.add_argument('--bert_hidden_layers_original', action='store_const', const=None, dest='bert_hidden_layers', help='Use the unweighted average of layers -4, -3, -2 of the transformer.  Models saved without bert_hidden_layers use this')
+    add_word_spacing_args(parser)
     parser.add_argument('--bert_finetune', default=False, action='store_true', help='Finetune the bert (or other transformer)')
     parser.add_argument('--no_bert_finetune', dest='bert_finetune', action='store_false', help="Don't finetune the bert (or other transformer)")
     parser.add_argument('--bert_learning_rate', default=1.0, type=float, help='Scale the learning rate for transformer finetuning by this much')

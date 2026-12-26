@@ -8,7 +8,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 from torch.nn.utils.rnn import pad_packed_sequence, pack_padded_sequence, pack_sequence, pad_sequence, PackedSequence
 
-from stanza.models.common.bert_embedding import extract_bert_embeddings
+from stanza.models.common.bert_embedding import DEFAULT_BERT_WORD_SPACING, extract_bert_embeddings
 from stanza.models.common.biaffine import DeepBiaffineScorer
 from stanza.models.common.chuliu_edmonds import chuliu_edmonds_one_root
 from stanza.models.common.foundation_cache import load_charlm
@@ -225,7 +225,8 @@ class EmbeddingParser(BaseParser):
             processed_bert = extract_bert_embeddings(self.args['bert_model'], self.bert_tokenizer, self.bert_model, text, device, keep_endpoints=True,
                                                      detach=not bert_finetuning or not self.training,
                                                      bert_layer_mix=self.bert_layer_mix if self.bert_layer_mix is not None else None,
-                                                     peft_name=self.peft_name)
+                                                     peft_name=self.peft_name,
+                                                     word_spacing=self.args.get('bert_word_spacing', DEFAULT_BERT_WORD_SPACING))
 
             # we are using the first endpoint from the transformer as the "word" for ROOT
             processed_bert = [x[:-1, :] for x in processed_bert]

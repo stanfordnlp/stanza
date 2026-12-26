@@ -16,7 +16,7 @@ from stanza.models.common.crf import CRFLoss
 from stanza.models.common.foundation_cache import load_bert
 from stanza.models.common.utils import attach_bert_model
 from stanza.models.common.vocab import PAD_ID, UNK_ID, EMPTY_ID
-from stanza.models.common.bert_embedding import extract_bert_embeddings
+from stanza.models.common.bert_embedding import DEFAULT_BERT_WORD_SPACING, extract_bert_embeddings
 
 logger = logging.getLogger('stanza')
 
@@ -205,7 +205,8 @@ class NERTagger(nn.Module):
             processed_bert = extract_bert_embeddings(self.args['bert_model'], self.bert_tokenizer, self.bert_model, sentences, device, keep_endpoints=False,
                                                      detach=not self.args.get('bert_finetune', False) or not self.training,
                                                      bert_layer_mix=self.bert_layer_mix if self.bert_layer_mix is not None else None,
-                                                     peft_name=self.peft_name)
+                                                     peft_name=self.peft_name,
+                                                     word_spacing=self.args.get('bert_word_spacing', DEFAULT_BERT_WORD_SPACING))
 
             processed_bert = pad_sequence(processed_bert, batch_first=True)
             inputs += [pack(processed_bert)]

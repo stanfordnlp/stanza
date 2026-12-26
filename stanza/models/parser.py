@@ -25,6 +25,7 @@ import zipfile
 import torch
 from torch import nn, optim
 
+from stanza.models.common.bert_embedding import add_word_spacing_args
 import stanza.models.depparse.data as data
 from stanza.models.depparse.data import DataLoader, InfiniteBatch
 from stanza.models.depparse.trainer import Trainer, GraphTrainer, TransitionTrainer
@@ -144,6 +145,7 @@ def build_argparse():
     parser.add_argument('--no_bert_model', dest='bert_model', action="store_const", const=None, help="Don't use bert")
     parser.add_argument('--bert_hidden_layers', type=int, default=4, help="How many layers of hidden state to use from the transformer")
     parser.add_argument('--bert_hidden_layers_original', action='store_const', const=None, dest='bert_hidden_layers', help='Use layers 2,3,4 of the Bert embedding')
+    add_word_spacing_args(parser)
     parser.add_argument('--bert_finetune', default=False, action='store_true', help='Finetune the bert (or other transformer)')
     parser.add_argument('--no_bert_finetune', dest='bert_finetune', action='store_false', help="Don't finetune the bert (or other transformer)")
     parser.add_argument('--bert_finetune_layers', default=None, type=int, help='Only finetune this many layers from the transformer')
