@@ -994,6 +994,17 @@ TRANSFORMERS = {
     # helps the Turkish model quite a bit
     "tr": "dbmdz/bert-base-turkish-128k-cased",
 
+    # IU results, 1 run each, dev / test
+    #   transformer                POS              depparse
+    #   lang-uk-electra-base       96.09 / 95.56    93.53 / 92.88
+    #   wechsel-uk-roberta-base    95.57 / 94.61    92.97 / 92.03
+    #   xlm-roberta-large          95.34 / 94.71    92.84 / 92.15
+    #   wechsel-uk-roberta-large   94.73 / 93.75    92.08 / 91.45
+    #   no transformer             92.77 / 91.85    89.50 / 88.31
+    # POS uses a learned mix of the last 4 layers (--bert_hidden_layers 4)
+    # electra is ahead on both tasks, and is also the smallest of the four
+    "uk": "lang-uk/electra-base-ukrainian-cased-discriminator",
+
     "ur": "google/muril-large-cased",
 
     # from https://github.com/VinAIResearch/PhoBERT
