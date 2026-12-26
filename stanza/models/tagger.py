@@ -86,6 +86,12 @@ def build_argparse():
 
     parser.add_argument('--bert_model', type=bert_model_name, default=None, help="Use an external bert model (requires the transformers package)")
     parser.add_argument('--no_bert_model', dest='bert_model', action="store_const", const=None, help="Don't use bert")
+    # On uk IU, the learned mix of the last 4 layers was at or slightly
+    # above the unweighted average of layers -4, -3, -2 on dev for each
+    # of four transformers (+0.01 to +0.30 AllTags), and within noise on
+    # test (-0.17 to +0.17).  The mix can also weight the last layer,
+    # which for pre-LN transformers such as ModernBERT is normalized,
+    # unlike the much larger layers before it
     parser.add_argument('--bert_hidden_layers', type=int, default=4, help="How many layers of hidden state to use from the transformer, with a learned weight for each")
     parser.add_argument('--bert_hidden_layers_original', action='store_const', const=None, dest='bert_hidden_layers', help='Use the unweighted average of layers -4, -3, -2 of the transformer.  Models saved without bert_hidden_layers use this')
     parser.add_argument('--bert_finetune', default=False, action='store_true', help='Finetune the bert (or other transformer)')
