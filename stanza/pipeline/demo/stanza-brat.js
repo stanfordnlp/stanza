@@ -424,7 +424,7 @@ function render(data, reverse) {
       var headerRow = $('<tr></tr>');
       headerRow.append('<th class="feats-feature">Word</th>');
       keys.forEach(function(key) {
-        headerRow.append('<th class="feats-feature">' + key + '</th>');
+        headerRow.append($('<th class="feats-feature"></th>').text(key));
       });
       table.append(headerRow);
 
@@ -440,10 +440,10 @@ function render(data, reverse) {
         }
 
         var row = $('<tr></tr>');
-        row.append('<td class="feats-word">' + t.word + '</td>');
+        row.append($('<td class="feats-word"></td>').text(t.word));
         keys.forEach(function(key) {
           var val = tokenFeats[key] || '';
-          row.append('<td class="feats-value">' + val + '</td>');
+          row.append($('<td class="feats-value"></td>').text(val));
         });
         table.append(row);
       });
