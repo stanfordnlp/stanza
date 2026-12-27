@@ -4,6 +4,7 @@ Build a transition sequence from parse trees.
 Supports multiple transition schemes - TOP_DOWN and variants, IN_ORDER
 """
 
+import functools
 import logging
 
 from stanza.models.common import utils
@@ -15,6 +16,19 @@ from stanza.utils.get_tqdm import get_tqdm
 tqdm = get_tqdm()
 
 logger = logging.getLogger('stanza.constituency.trainer')
+
+# Transitions do not change once they are created, so the sequences can share them.
+# There are only a few different transitions in a treebank, but millions of uses of them
+SHIFT = Shift()
+CLOSE = CloseConstituent()
+
+@functools.lru_cache(maxsize=10000)
+def open_constituent(*labels):
+    return OpenConstituent(*labels)
+
+@functools.lru_cache(maxsize=10000)
+def compound_unary(*labels):
+    return CompoundUnary(*labels)
 
 def yield_top_down_sequence(tree, transition_scheme=TransitionScheme.TOP_DOWN_UNARY):
     """
@@ -36,7 +50,7 @@ def yield_top_down_sequence(tree, transition_scheme=TransitionScheme.TOP_DOWN_UN
             continue
 
         if node.is_preterminal():
-            yield Shift()
+            yield SHIFT
             continue
 
         if node.is_leaf():
@@ -47,7 +61,7 @@ def yield_top_down_sequence(tree, transition_scheme=TransitionScheme.TOP_DOWN_UN
             while not node.is_preterminal() and len(node.children) == 1:
                 labels.append(node.label)
                 node = node.children[0]
-            stack.append(CompoundUnary(*labels))
+            stack.append(compound_unary(*labels))
             stack.append(node)
             continue
 
@@ -56,8 +70,8 @@ def yield_top_down_sequence(tree, transition_scheme=TransitionScheme.TOP_DOWN_UN
             while len(node.children) == 1 and not node.children[0].is_preterminal():
                 node = node.children[0]
                 labels.append(node.label)
-        yield OpenConstituent(*labels)
-        stack.append(CloseConstituent())
+        yield open_constituent(*labels)
+        stack.append(CLOSE)
         stack.extend(reversed(node.children))
 
 def yield_in_order_sequence(tree):
@@ -70,11 +84,11 @@ def yield_in_order_sequence(tree):
         if not isinstance(node, Tree):
             yield node
         elif node.is_preterminal():
-            yield Shift()
+            yield SHIFT
         elif not node.is_leaf():
-            stack.append(CloseConstituent())
+            stack.append(CLOSE)
             stack.extend(reversed(node.children[1:]))
-            stack.append(OpenConstituent(node.label))
+            stack.append(open_constituent(node.label))
             stack.append(node.children[0])
 
 
@@ -100,19 +114,19 @@ def yield_in_order_compound_sequence(tree, transition_scheme):
             node = node.children[0]
 
         if node.is_preterminal():
-            yield Shift()
+            yield SHIFT
             if len(labels) > 0:
-                yield CompoundUnary(*labels)
+                yield compound_unary(*labels)
             continue
 
         if transition_scheme is TransitionScheme.IN_ORDER_UNARY:
             if len(labels) > 0:
-                stack.append(CompoundUnary(*labels))
-            open_transition = OpenConstituent(node.label)
+                stack.append(compound_unary(*labels))
+            open_transition = open_constituent(node.label)
         else:
-            open_transition = OpenConstituent(*labels, node.label)
+            open_transition = open_constituent(*labels, node.label)
 
-        stack.append(CloseConstituent())
+        stack.append(CLOSE)
         stack.extend(reversed(node.children[1:]))
         stack.append(open_transition)
         stack.append(node.children[0])
