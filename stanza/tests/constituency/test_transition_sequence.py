@@ -168,3 +168,14 @@ def test_deep_tree(transition_scheme):
     # the schemes vary in how they represent the ROOT
     assert sum(isinstance(t, OpenConstituent) for t in transitions) in (depth, depth + 1)
     assert sum(isinstance(t, CloseConstituent) for t in transitions) in (depth, depth + 1)
+
+@pytest.mark.parametrize("transition_scheme", list(TransitionScheme))
+def test_shared_transitions(transition_scheme):
+    """
+    Test that the sequences for different trees use the same objects for the same transitions
+    """
+    text = "(ROOT (S (NP (PRP I)) (VP (VBP run)))) (ROOT (S (NP (PRP we)) (VP (VBP run) (ADVP (RB fast)))))"
+    trees = tree_reader.read_trees(text)
+    sequences = transition_sequence.build_treebank(trees, transition_scheme)
+    objects = {id(t) for sequence in sequences for t in sequence}
+    assert len(objects) == len(transition_sequence.all_transitions(sequences))

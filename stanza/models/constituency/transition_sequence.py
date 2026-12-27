@@ -30,6 +30,10 @@ def open_constituent(*labels):
 def compound_unary(*labels):
     return CompoundUnary(*labels)
 
+@functools.lru_cache(maxsize=10000)
+def finalize(*labels):
+    return Finalize(*labels)
+
 def yield_top_down_sequence(tree, transition_scheme=TransitionScheme.TOP_DOWN_UNARY):
     """
     For tree (X A B C D), yield Open(X) A B C D Close
@@ -131,7 +135,7 @@ def yield_in_order_compound_sequence(tree, transition_scheme):
         stack.append(open_transition)
         stack.append(node.children[0])
 
-    yield Finalize(tree.label)
+    yield finalize(tree.label)
 
 def build_sequence(tree, transition_scheme=TransitionScheme.TOP_DOWN_UNARY):
     """
