@@ -6,7 +6,6 @@ from collections import deque, Counter
 import copy
 from enum import Enum
 from io import StringIO
-import itertools
 import re
 import warnings
 
@@ -117,14 +116,13 @@ class Tree(StanzaObject):
         if self.is_leaf():
             raise ValueError("Attempted to iterate preterminals on non-internal node")
 
-        iterator = iter(self.children)
-        node = next(iterator, None)
-        while node is not None:
+        stack = [self]
+        while len(stack) > 0:
+            node = stack.pop()
             if node.is_preterminal():
                 yield node
             else:
-                iterator = itertools.chain(node.children, iterator)
-            node = next(iterator, None)
+                stack.extend(reversed(node.children))
 
     def leaf_labels(self):
         """
