@@ -1,3 +1,5 @@
+import copy
+
 import pytest
 
 from stanza.models.constituency.parse_tree import Tree
@@ -367,3 +369,82 @@ def test_reverse():
     assert len(trees) == 1
     reversed_tree = trees[0].reverse()
     assert str(reversed_tree) == "(ROOT (S (VP (S (VP (VP (NP (NNS antennae) (NP (POS 's) (NNP Jennifer))) (VB lick)) (TO to))) (VBP want)) (NP (PRP I))))"
+
+DEEP = 20000
+
+def build_deep_tree(label="S"):
+    """
+    Return a tree which is too deep for a recursive method
+
+    Building it with the tree_reader is only possible because that does not use recursion either
+    """
+    text = "(ROOT %s (NN last)%s)" % (("(%s (NN word) " % label) * DEEP, ")" * DEEP)
+    trees = tree_reader.read_trees(text)
+    assert len(trees) == 1
+    return trees[0]
+
+def test_deep_tree_stats():
+    """
+    Test that measuring a very deep tree does not hit the recursion limit
+    """
+    tree = build_deep_tree()
+    assert tree.depth() == DEEP + 2
+    assert tree.count_unary_depth() == 1
+    assert tree.all_leaves_are_preterminals()
+    assert Tree.get_unique_words(tree) == ["last", "word"]
+    assert Tree.get_constituent_counts(tree) == {"ROOT": 1, "S": DEEP}
+
+def test_deep_tree_equals():
+    """
+    Test comparing very deep trees, including when the only difference is at the bottom
+    """
+    tree = build_deep_tree()
+    assert tree == build_deep_tree()
+    words = tree.leaf_labels()
+    assert tree != tree.replace_words(words[:-1] + ["other"])
+
+def test_deep_tree_copies():
+    """
+    Test that the methods which build a new tree do not hit the recursion limit
+    """
+    tree = build_deep_tree()
+    labeled_tree = build_deep_tree("S-SBJ")
+    words = tree.leaf_labels()
+
+    # don't put the trees themselves in the asserts, as printing them would be rather long
+    checks = {
+        "simplify_labels":           labeled_tree.simplify_labels() == tree,
+        "remap_constituent_labels":  labeled_tree.remap_constituent_labels({"S-SBJ": "S"}) == tree,
+        "prune_none":                tree.prune_none() == tree,
+        "reverse":                   tree.reverse().reverse() == tree,
+        "remap_words":               tree.remap_words({"word": "foo"}).leaf_labels() == ["foo"] * DEEP + ["last"],
+        "replace_words":             tree.replace_words(words) == tree,
+        "replace_tags":              tree.replace_tags(["NN"] * len(words)) == tree,
+        "deepcopy":                  copy.deepcopy(tree) == tree,
+    }
+    assert [name for name, result in checks.items() if not result] == []
+
+def test_deepcopy():
+    """
+    Test that a deepcopy has its own nodes and keeps any extra attributes
+    """
+    tree = tree_reader.read_trees("((S (VP (VB Unban)) (NP (NNP Mox) (NNP Opal))))")[0]
+    tree.tree_id = 50
+    new_tree = copy.deepcopy(tree)
+    assert new_tree == tree
+    assert new_tree.tree_id == 50
+    new_tree.children[0].children[0].label = "FOO"
+    assert str(tree) == "(ROOT (S (VP (VB Unban)) (NP (NNP Mox) (NNP Opal))))"
+    assert str(new_tree) == "(ROOT (S (FOO (VB Unban)) (NP (NNP Mox) (NNP Opal))))"
+
+def test_fold():
+    """
+    Test the order in which fold visits the nodes
+    """
+    tree = tree_reader.read_trees("((S (VP (VB Unban)) (NP (NNP Mox) (NNP Opal))))")[0]
+    visited = []
+    def count_nodes(node, results):
+        visited.append(node.label)
+        return 1 + sum(results)
+    assert tree.fold(count_nodes) == 10
+    assert visited == ["Unban", "VB", "VP", "Mox", "NNP", "Opal", "NNP", "NP", "S", "ROOT"]
