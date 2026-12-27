@@ -46,6 +46,10 @@ class TreePrintMethod(Enum):
 class Tree(StanzaObject):
     """
     A data structure to represent a parse tree
+
+    None of the methods are recursive.  Trees can come from an outside
+    source, and a tree too deep might blow up the call stack.
+    New methods can use fold() to process a tree from the bottom up.
     """
     def __init__(self, label=None, children=None):
         if children is None:
@@ -62,6 +66,45 @@ class Tree(StanzaObject):
 
     def is_preterminal(self):
         return len(self.children) == 1 and len(self.children[0].children) == 0
+
+    def fold(self, combine):
+        """
+        Compute a value for the tree from the bottom up, without recursion
+
+        combine(node, results) is called once for each node.
+        results is a list with the values already computed for node.children
+        Leaves are visited from left to right, and children are visited before parents.
+
+        Returns the value for the top node
+        """
+        stack = [(self, iter(self.children), [])]
+        while True:
+            node, children, results = stack[-1]
+            child = next(children, None)
+            if child is not None:
+                stack.append((child, iter(child.children), []))
+                continue
+            stack.pop()
+            value = combine(node, results)
+            if len(stack) == 0:
+                return value
+            stack[-1][2].append(value)
+
+    def __deepcopy__(self, memo):
+        """
+        Copy the tree, including any extra attributes attached to the nodes, such as tree_id
+        """
+        def copy_node(node, new_children):
+            if id(node) in memo:
+                return memo[id(node)]
+            new_node = node.__class__.__new__(node.__class__)
+            for name, value in node.__dict__.items():
+                if name != 'children':
+                    setattr(new_node, name, copy.deepcopy(value, memo))
+            new_node.children = tuple(new_children)
+            memo[id(node)] = new_node
+            return new_node
+        return self.fold(copy_node)
 
     def yield_preterminals(self):
         """
@@ -106,7 +149,14 @@ class Tree(StanzaObject):
         if self.is_preterminal():
             return True
 
-        return all(t.all_leaves_are_preterminals() for t in self.children)
+        stack = [self]
+        while len(stack) > 0:
+            node = stack.pop()
+            if node.is_leaf():
+                return False
+            if not node.is_preterminal():
+                stack.extend(node.children)
+        return True
 
     def pretty_print(self, normalize=None):
         """
@@ -290,22 +340,22 @@ class Tree(StanzaObject):
         return "{}".format(self)
 
     def __eq__(self, other):
-        if self is other:
-            return True
-        if not isinstance(other, Tree):
-            return False
-        if self.label != other.label:
-            return False
-        if len(self.children) != len(other.children):
-            return False
-        if any(c1 != c2 for c1, c2 in zip(self.children, other.children)):
-            return False
+        stack = [(self, other)]
+        while len(stack) > 0:
+            left, right = stack.pop()
+            if left is right:
+                continue
+            if not isinstance(right, Tree):
+                return False
+            if left.label != right.label:
+                return False
+            if len(left.children) != len(right.children):
+                return False
+            stack.extend(zip(left.children, right.children))
         return True
 
     def depth(self):
-        if not self.children:
-            return 0
-        return 1 + max(x.depth() for x in self.children)
+        return self.fold(lambda node, depths: 1 + max(depths) if depths else 0)
 
     def visit_preorder(self, internal=None, preterminal=None, leaf=None):
         """
@@ -320,17 +370,19 @@ class Tree(StanzaObject):
         There is no attempt to interpret the results of calling these functions.
         Rather, you can use visit_preorder to collect stats on trees, etc.
         """
-        if self.is_leaf():
-            if leaf:
-                leaf(self)
-        elif self.is_preterminal():
-            if preterminal:
-                preterminal(self)
-        else:
-            if internal:
-                internal(self)
-        for child in self.children:
-            child.visit_preorder(internal, preterminal, leaf)
+        stack = [self]
+        while len(stack) > 0:
+            node = stack.pop()
+            if node.is_leaf():
+                if leaf:
+                    leaf(node)
+            elif node.is_preterminal():
+                if preterminal:
+                    preterminal(node)
+            else:
+                if internal:
+                    internal(node)
+            stack.extend(reversed(node.children))
 
     @staticmethod
     def get_unique_constituent_labels(trees):
@@ -461,12 +513,13 @@ class Tree(StanzaObject):
 
         Leaves the text of the leaves alone.
         """
-        new_label = self.label
-        # check len(new_label) just in case it's a tag of - or =
-        if new_label and not self.is_leaf() and len(new_label) > 1 and new_label not in ('-LRB-', '-RRB-'):
-            new_label = pattern.split(new_label)[0]
-        new_children = [child.simplify_labels(pattern) for child in self.children]
-        return Tree(new_label, new_children)
+        def simplify_node(node, new_children):
+            new_label = node.label
+            # check len(new_label) just in case it's a tag of - or =
+            if new_label and not node.is_leaf() and len(new_label) > 1 and new_label not in ('-LRB-', '-RRB-'):
+                new_label = pattern.split(new_label)[0]
+            return Tree(new_label, new_children)
+        return self.fold(simplify_node)
 
     def reverse(self):
         """
@@ -475,11 +528,7 @@ class Tree(StanzaObject):
         The intent is to train a parser backwards to see if the
         forward and backwards parsers can augment each other
         """
-        if self.is_leaf():
-            return Tree(self.label)
-
-        new_children = [child.reverse() for child in reversed(self.children)]
-        return Tree(self.label, new_children)
+        return self.fold(lambda node, new_children: Tree(node.label, reversed(new_children)))
 
     def remap_constituent_labels(self, label_map):
         """
@@ -488,12 +537,11 @@ class Tree(StanzaObject):
         Labels in the map are replaced with the mapped value.
         Labels not in the map are unchanged.
         """
-        if self.is_leaf():
-            return Tree(self.label)
-        if self.is_preterminal():
-            return Tree(self.label, Tree(self.children[0].label))
-        new_label = label_map.get(self.label, self.label)
-        return Tree(new_label, [child.remap_constituent_labels(label_map) for child in self.children])
+        def remap_node(node, new_children):
+            if node.is_leaf() or node.is_preterminal():
+                return Tree(node.label, new_children)
+            return Tree(label_map.get(node.label, node.label), new_children)
+        return self.fold(remap_node)
 
     def remap_words(self, word_map):
         """
@@ -502,12 +550,11 @@ class Tree(StanzaObject):
         Labels in the map are replaced with the mapped value.
         Labels not in the map are unchanged.
         """
-        if self.is_leaf():
-            new_label = word_map.get(self.label, self.label)
-            return Tree(new_label)
-        if self.is_preterminal():
-            return Tree(self.label, self.children[0].remap_words(word_map))
-        return Tree(self.label, [child.remap_words(word_map) for child in self.children])
+        def remap_node(node, new_children):
+            if node.is_leaf():
+                return Tree(word_map.get(node.label, node.label))
+            return Tree(node.label, new_children)
+        return self.fold(remap_node)
 
     def replace_words(self, words):
         """
@@ -516,15 +563,15 @@ class Tree(StanzaObject):
         Returns a new tree
         """
         word_iterator = iter(words)
-        def recursive_replace_words(subtree):
-            if subtree.is_leaf():
+        def replace_node(node, new_children):
+            if node.is_leaf():
                 word = next(word_iterator, None)
                 if word is None:
                     raise ValueError("Not enough words to replace all leaves")
                 return Tree(word)
-            return Tree(subtree.label, [recursive_replace_words(x) for x in subtree.children])
+            return Tree(node.label, new_children)
 
-        new_tree = recursive_replace_words(self)
+        new_tree = self.fold(replace_node)
         if any(True for _ in word_iterator):
             raise ValueError("Too many words for the given tree")
         return new_tree
@@ -566,34 +613,39 @@ class Tree(StanzaObject):
         Return a copy of the tree, eliminating all nodes which are in one of two categories:
             they are a preterminal -NONE-, such as appears in PTB
               *E* shows up in a VLSP dataset
-            they have been pruned to 0 children by the recursive call
+            all of their children have been pruned
+
+        Returns None if there is nothing left of the tree
         """
-        if self.is_leaf():
-            return Tree(self.label)
-        if self.is_preterminal():
-            if self.label == '-NONE-' or self.children[0].label in WORDS_TO_PRUNE:
+        def prune_node(node, new_children):
+            if node.is_leaf():
+                return Tree(node.label)
+            if node.is_preterminal():
+                if node.label == '-NONE-' or node.children[0].label in WORDS_TO_PRUNE:
+                    return None
+                return Tree(node.label, new_children)
+            # must be internal node
+            new_children = [child for child in new_children if child is not None]
+            if len(new_children) == 0:
                 return None
-            return Tree(self.label, Tree(self.children[0].label))
-        # must be internal node
-        new_children = [child.prune_none() for child in self.children]
-        new_children = [child for child in new_children if child is not None]
-        if len(new_children) == 0:
-            return None
-        return Tree(self.label, new_children)
+            return Tree(node.label, new_children)
+        return self.fold(prune_node)
 
     def count_unary_depth(self):
-        if self.is_preterminal() or self.is_leaf():
-            return 0
-        if len(self.children) == 1:
-            t = self
-            score = 0
-            while not t.is_preterminal() and not t.is_leaf() and len(t.children) == 1:
-                score = score + 1
-                t = t.children[0]
-            child_score = max(tc.count_unary_depth() for tc in t.children)
-            score = max(score, child_score)
-            return score
-        score = max(t.count_unary_depth() for t in self.children)
+        """
+        Return the length of the longest chain of unary nodes, not counting preterminals
+        """
+        score = 0
+        stack = [self]
+        while len(stack) > 0:
+            node = stack.pop()
+            chain = 0
+            while len(node.children) == 1 and not node.is_preterminal():
+                chain += 1
+                node = node.children[0]
+            score = max(score, chain)
+            if not node.is_preterminal():
+                stack.extend(node.children)
         return score
 
     @staticmethod

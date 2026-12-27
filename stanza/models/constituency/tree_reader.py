@@ -2,7 +2,7 @@
 Reads ParseTree objects from a file, string, or similar input
 
 Works by first splitting the input into (, ), and all other tokens,
-then recursively processing those tokens into trees.
+then using a stack to turn those tokens into trees.
 """
 
 from collections import deque

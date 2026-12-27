@@ -117,3 +117,15 @@ def test_unlabeled_tree():
     assert len(trees) == 1
 
     
+
+def test_read_deep_treebank(tmp_path):
+    """
+    Test that read_treebank can process a tree which is too deep for recursion
+    """
+    depth = 20000
+    tree_file = tmp_path / "deep.mrg"
+    tree_file.write_text("(ROOT %s (NN last)%s)" % ("(S-SBJ (NN word) " * depth, ")" * depth), encoding="utf-8")
+    trees = tree_reader.read_treebank(str(tree_file))
+    assert len(trees) == 1
+    assert trees[0].depth() == depth + 2
+    assert trees[0].children[0].label == "S"
