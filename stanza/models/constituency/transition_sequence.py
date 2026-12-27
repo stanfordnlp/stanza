@@ -8,6 +8,7 @@ import logging
 
 from stanza.models.common import utils
 from stanza.models.constituency.parse_transitions import Shift, CompoundUnary, OpenConstituent, CloseConstituent, TransitionScheme, Finalize
+from stanza.models.constituency.parse_tree import Tree
 from stanza.models.constituency.tree_reader import read_trees
 from stanza.utils.get_tqdm import get_tqdm
 
@@ -25,102 +26,96 @@ def yield_top_down_sequence(tree, transition_scheme=TransitionScheme.TOP_DOWN_UN
       TOP_DOWN_COMPOUND: (Y (X ...)) -> Open(Y, X) ... Close
       TOP_DOWN:          (Y (X ...)) -> Open(Y) Open(X) ... Close Close
     """
-    if tree.is_preterminal():
-        yield Shift()
-        return
+    # the stack has the trees left to process and the transitions which come after them
+    # it is used instead of recursion so that a very deep tree does not blow up the call stack
+    stack = [tree]
+    while len(stack) > 0:
+        node = stack.pop()
+        if not isinstance(node, Tree):
+            yield node
+            continue
 
-    if tree.is_leaf():
-        return
+        if node.is_preterminal():
+            yield Shift()
+            continue
 
-    if transition_scheme is TransitionScheme.TOP_DOWN_UNARY:
-        if len(tree.children) == 1:
+        if node.is_leaf():
+            continue
+
+        if transition_scheme is TransitionScheme.TOP_DOWN_UNARY and len(node.children) == 1:
             labels = []
-            while not tree.is_preterminal() and len(tree.children) == 1:
-                labels.append(tree.label)
-                tree = tree.children[0]
-            for transition in yield_top_down_sequence(tree, transition_scheme):
-                yield transition
-            yield CompoundUnary(*labels)
-            return
+            while not node.is_preterminal() and len(node.children) == 1:
+                labels.append(node.label)
+                node = node.children[0]
+            stack.append(CompoundUnary(*labels))
+            stack.append(node)
+            continue
 
-    if transition_scheme is TransitionScheme.TOP_DOWN_COMPOUND:
-        labels = [tree.label]
-        while len(tree.children) == 1 and not tree.children[0].is_preterminal():
-            tree = tree.children[0]
-            labels.append(tree.label)
+        labels = [node.label]
+        if transition_scheme is TransitionScheme.TOP_DOWN_COMPOUND:
+            while len(node.children) == 1 and not node.children[0].is_preterminal():
+                node = node.children[0]
+                labels.append(node.label)
         yield OpenConstituent(*labels)
-    else:
-        yield OpenConstituent(tree.label)
-    for child in tree.children:
-        for transition in yield_top_down_sequence(child, transition_scheme):
-            yield transition
-    yield CloseConstituent()
+        stack.append(CloseConstituent())
+        stack.extend(reversed(node.children))
 
 def yield_in_order_sequence(tree):
     """
     For tree (X A B C D), yield A Open(X) B C D Close
     """
-    if tree.is_preterminal():
-        yield Shift()
-        return
-
-    if tree.is_leaf():
-        return
-
-    for transition in yield_in_order_sequence(tree.children[0]):
-        yield transition
-
-    yield OpenConstituent(tree.label)
-
-    for child in tree.children[1:]:
-        for transition in yield_in_order_sequence(child):
-            yield transition
-
-    yield CloseConstituent()
-
+    stack = [tree]
+    while len(stack) > 0:
+        node = stack.pop()
+        if not isinstance(node, Tree):
+            yield node
+        elif node.is_preterminal():
+            yield Shift()
+        elif not node.is_leaf():
+            stack.append(CloseConstituent())
+            stack.extend(reversed(node.children[1:]))
+            stack.append(OpenConstituent(node.label))
+            stack.append(node.children[0])
 
 
 def yield_in_order_compound_sequence(tree, transition_scheme):
-    def helper(tree):
-        if tree.is_leaf():
-            return
-
-        labels = []
-        while len(tree.children) == 1 and not tree.is_preterminal():
-            labels.append(tree.label)
-            tree = tree.children[0]
-
-        if tree.is_preterminal():
-            yield Shift()
-            if len(labels) > 0:
-                yield CompoundUnary(*labels)
-            return
-
-        for transition in helper(tree.children[0]):
-            yield transition
-
-        if transition_scheme is TransitionScheme.IN_ORDER_UNARY:
-            yield OpenConstituent(tree.label)
-        else:
-            labels.append(tree.label)
-            yield OpenConstituent(*labels)
-
-        for child in tree.children[1:]:
-            for transition in helper(child):
-                yield transition
-
-        yield CloseConstituent()
-
-        if transition_scheme is TransitionScheme.IN_ORDER_UNARY and len(labels) > 0:
-            yield CompoundUnary(*labels)
-
     if len(tree.children) == 0:
         raise ValueError("Cannot build {} on an empty tree".format(transition_scheme))
     if len(tree.children) != 1:
         raise ValueError("Cannot build {} with a tree that has two top level nodes: {}".format(transition_scheme, tree))
 
-    for t in helper(tree.children[0]):
-        yield t
+    stack = [tree.children[0]]
+    while len(stack) > 0:
+        node = stack.pop()
+        if not isinstance(node, Tree):
+            yield node
+            continue
+
+        if node.is_leaf():
+            continue
+
+        labels = []
+        while len(node.children) == 1 and not node.is_preterminal():
+            labels.append(node.label)
+            node = node.children[0]
+
+        if node.is_preterminal():
+            yield Shift()
+            if len(labels) > 0:
+                yield CompoundUnary(*labels)
+            continue
+
+        if transition_scheme is TransitionScheme.IN_ORDER_UNARY:
+            if len(labels) > 0:
+                stack.append(CompoundUnary(*labels))
+            open_transition = OpenConstituent(node.label)
+        else:
+            open_transition = OpenConstituent(*labels, node.label)
+
+        stack.append(CloseConstituent())
+        stack.extend(reversed(node.children[1:]))
+        stack.append(open_transition)
+        stack.append(node.children[0])
 
     yield Finalize(tree.label)
 

@@ -154,3 +154,17 @@ def test_chinese_tree_reversed():
         # turn off reverse - it should fail to rebuild the tree
         redone = reconstruct_tree(trees[0], transitions[0], transition_scheme=TransitionScheme.IN_ORDER, unary_limit=6)
         assert redone == trees[0]
+
+@pytest.mark.parametrize("transition_scheme", list(TransitionScheme))
+def test_deep_tree(transition_scheme):
+    """
+    Test that a tree too deep for recursion can still be turned into transitions
+    """
+    depth = 20000
+    text = "(ROOT %s (NN last)%s)" % ("(S (NN word) " * depth, ")" * depth)
+    trees = tree_reader.read_trees(text)
+    transitions = transition_sequence.build_treebank(trees, transition_scheme)[0]
+    assert sum(isinstance(t, Shift) for t in transitions) == depth + 1
+    # the schemes vary in how they represent the ROOT
+    assert sum(isinstance(t, OpenConstituent) for t in transitions) in (depth, depth + 1)
+    assert sum(isinstance(t, CloseConstituent) for t in transitions) in (depth, depth + 1)
