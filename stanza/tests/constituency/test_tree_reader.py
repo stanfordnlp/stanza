@@ -139,3 +139,12 @@ def test_read_treebank_callback(tmp_path):
     callback = lambda tree: None if tree.children[0].label == 'X' else tree
     trees = tree_reader.read_treebank(str(tree_file), tree_callback=callback)
     assert [str(x) for x in trees] == ["(ROOT (S (NN a)))", "(ROOT (NP (NN c)))"]
+
+def test_read_treebank_only_empty_nodes(tmp_path):
+    """
+    Test that the error for a tree with nothing but empty nodes says which tree it is
+    """
+    tree_file = tmp_path / "empty.mrg"
+    tree_file.write_text("(ROOT (S (NN a)))\n(ROOT (S (NP (-NONE- *T*))))\n", encoding="utf-8")
+    with pytest.raises(ValueError, match=r"no words other than empty nodes in .*empty.mrg: \(ROOT \(S \(NP \(-NONE- \*T\*\)\)\)\)"):
+        tree_reader.read_treebank(str(tree_file))
