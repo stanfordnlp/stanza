@@ -151,9 +151,11 @@ setup(
     package_data={
         "": ["pipeline/demo/*ttf",
              "pipeline/demo/*css",
-             "pipeline/demo/*html",
+             "pipeline/demo/*html.j2",
              "pipeline/demo/*js",
-             "pipeline/demo/*gif",],
+             "pipeline/demo/*gif",
+             "pipeline/demo/*ico",
+             "pipeline/demo/*png",],
     },
 
     include_package_data=True,
