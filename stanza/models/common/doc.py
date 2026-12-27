@@ -75,24 +75,29 @@ NO_OFFSETS_OUTPUT_FIELDS = [ID, TEXT, LEMMA, UPOS, XPOS, FEATS, HEAD, DEPREL, DE
 # comments from disagreeing about the sentence's sent_id.
 # ---------------------------------------------------------------------------
 
-# `# key = value`, allowing for the spellings treebanks actually use, such as
-# `#text=...`, and for keys with a space in them, such as `# newdoc id`
-COMMENT_KEY_RE = re.compile(r"^#\s*([^=]+?)\s*=\s*(.*?)\s*$")
-
 # a newline would end the comment, so it is escaped in a value which can
 # contain one, such as a constituency tree
 NEWLINE_ESCAPE = "*NL*"
 
 def split_comment(line):
-    """Split a comment line into (key, value)
+    """Split a comment line, `# key = value`, into (key, value)
+
+    This allows for the spellings treebanks actually use, such as `#text=...`,
+    and for keys with a space in them, such as `# newdoc id`
 
     Returns (None, None) for a comment with no key, such as `# newpar`, or for
     a line which is not a comment at all.
+
+    The time this takes is linear in the length of the line, which can come
+    from an untrusted file.
     """
-    match = COMMENT_KEY_RE.match(line)
-    if match is None:
+    if not line.startswith("#"):
         return None, None
-    return match.group(1), match.group(2)
+    key, equals, value = line[1:].partition("=")
+    key = key.strip()
+    if not equals or not key:
+        return None, None
+    return key, value.strip()
 
 def _parse_constituency(text):
     trees = tree_reader.read_trees(text.replace(NEWLINE_ESCAPE, "\n"))
