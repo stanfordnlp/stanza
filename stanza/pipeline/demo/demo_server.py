@@ -1,6 +1,5 @@
-from flask import Flask, request, abort, render_template_string
+from flask import Flask, request, abort, jsonify, render_template_string
 import datetime
-import json
 import stanza
 import os
 app = Flask(__name__, static_url_path='', static_folder=os.path.abspath(os.path.dirname(__file__)))
@@ -60,7 +59,9 @@ def annotate():
         if hasattr(sentence, 'constituency') and sentence.constituency is not None:
             annotated_sentences[-1]['parse'] = str(sentence.constituency)
 
-    return json.dumps({'sentences': annotated_sentences})
+    # The response includes text from the request, so it must be labeled as JSON.
+    # Flask labels a plain string as text/html, and a browser would run any markup in it.
+    return jsonify({'sentences': annotated_sentences})
 
 def create_app():
     return app
