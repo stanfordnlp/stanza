@@ -60,7 +60,14 @@ class Transition(ABC):
     """
     model is passed in as a dependency injection
     for example, an LSTM model can update hidden & output vectors when transitioning
+
+    Transitions cannot be changed once they are created, as the
+    transition sequences for different trees share the same objects.
+    A subclass with attributes needs to use object.__setattr__ in its __init__
     """
+    def __setattr__(self, name, value):
+        raise AttributeError("Cannot set %s on %s, as transitions are shared and cannot be changed" % (name, self))
+
     @abstractmethod
     def update_state(self, state, model):
         """
@@ -238,7 +245,7 @@ class CompoundUnary(Transition):
     def __init__(self, *label):
         # the FIRST label will be the top of the tree
         # so CompoundUnary that results in root will have root as labels[0], for example
-        self.label = tuple(label)
+        object.__setattr__(self, "label", tuple(label))
 
     def __init_subclass__(cls, **kwargs):
         # this is used in type() instead of instanceof() for efficiency reasons,
@@ -361,8 +368,8 @@ def too_many_unary_nodes(tree, unary_limit):
 
 class OpenConstituent(Transition):
     def __init__(self, *label):
-        self.label = tuple(label)
-        self.top_label = self.label[0]
+        object.__setattr__(self, "label", tuple(label))
+        object.__setattr__(self, "top_label", self.label[0])
 
     def __init_subclass__(cls, **kwargs):
         # this is used in type() instead of instanceof() for efficiency reasons,
@@ -479,7 +486,7 @@ class Finalize(Transition):
     the transitions to build the parse tree
     """
     def __init__(self, *label):
-        self.label = tuple(label)
+        object.__setattr__(self, "label", tuple(label))
 
     def update_state(self, state, model):
         """

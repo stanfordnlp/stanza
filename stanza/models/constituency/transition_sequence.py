@@ -17,7 +17,7 @@ tqdm = get_tqdm()
 
 logger = logging.getLogger('stanza.constituency.trainer')
 
-# Transitions do not change once they are created, so the sequences can share them.
+# Transitions cannot be changed once they are created, so the sequences can share them.
 # There are only a few different transitions in a treebank, but millions of uses of them
 SHIFT = Shift()
 CLOSE = CloseConstituent()

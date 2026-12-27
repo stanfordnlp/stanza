@@ -1,3 +1,6 @@
+import copy
+import pickle
+
 import pytest
 
 from stanza.models.constituency import parse_transitions
@@ -518,3 +521,24 @@ def test_repr_format():
 
     assert parse_transitions.Transition.from_repr("CompoundUnary(('S', 'VP'))") == parse_transitions.CompoundUnary("S", "VP")
     assert parse_transitions.Transition.from_repr("Finalize(('ROOT',))") == parse_transitions.Finalize("ROOT")
+
+@pytest.mark.parametrize("transition", [Shift(),
+                                        CloseConstituent(),
+                                        OpenConstituent("S", "VP"),
+                                        parse_transitions.CompoundUnary("S", "VP"),
+                                        parse_transitions.Finalize("ROOT")], ids=str)
+def test_transitions_read_only(transition):
+    """
+    Transitions are shared between sequences, so changing one should be an error
+    """
+    description = repr(transition)
+    for name in ("label", "top_label", "new_attribute"):
+        with pytest.raises(AttributeError, match="cannot be changed"):
+            setattr(transition, name, ("NP",))
+    assert repr(transition) == description
+    assert not hasattr(transition, "new_attribute")
+
+    # the operations which rebuild an object should still work
+    for rebuilt in (copy.deepcopy(transition), pickle.loads(pickle.dumps(transition))):
+        assert rebuilt == transition
+        assert repr(rebuilt) == description
