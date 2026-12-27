@@ -256,7 +256,10 @@ def read_treebank(filename, tree_callback=None):
             tree = tree_callback(tree)
             if tree is None:
                 return None
-        return tree.prune_none().simplify_labels()
+        pruned_tree = tree.prune_none()
+        if pruned_tree is None:
+            raise ValueError("Found a tree with no words other than empty nodes in {}: {}".format(filename, tree))
+        return pruned_tree.simplify_labels()
     trees = read_tree_file(filename, tree_callback=simplify_tree)
 
     illegal_trees = [t for t in trees if len(t.children) > 1]
