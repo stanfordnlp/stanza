@@ -6,18 +6,20 @@ stanza, flask
 
 ### Run the demo locally
 
-1. Make sure you know how to disable your browser's CORS rule. For Chrome, [this extension](https://mybrowseraddon.com/access-control-allow-origin.html) works pretty well.
-2. From this directory, start the Stanza demo server
+1. Start the Stanza demo server. This works from any directory where Stanza can be imported:
 
 ```bash
-export FLASK_APP=demo_server.py
-flask run
+flask --app stanza.pipeline.demo.demo_server run
 ```
 
-3. In `stanza-brat.js`, uncomment the line at the top that declares `serverAddress` and point it to where your flask is serving the demo server (usually `http://localhost:5000`)
+2. Open `http://localhost:5000` in your browser and enjoy!
 
-4. Open `stanza-brat.html` in your browser (with CORS disabled) and enjoy!
+The server provides both the web page and the annotations, so there is nothing to configure in the browser. The page does load some of its Javascript libraries from the web, so it needs an internet connection.
+
+To use a different port, add `--port`, such as `--port 8080`.
 
 ### Common issues
 
-Make sure you have the models corresponding to the language you want to test out locally before submitting requests to the server! (Models can be obtained by `import stanza; stanza.download(<language_code>)`.
+The first request for a language is slow, as the server loads the models for that language, and downloads them first if needed. To download the models ahead of time, use `import stanza; stanza.download(<language_code>)`.
+
+`flask run` only accepts connections from your own machine. Running `demo_server.py` as a script instead listens on port 8080 on all network interfaces, so other machines on the network can use the demo.
