@@ -45,8 +45,15 @@ WANGCHANBERTA_SPACE = "<_>"
 
 # How to represent the boundaries between words to the transformer:
 #   always: each word is tokenized as if there is a space before it
-#   none:   there is no space between words.  Only for WANGCHANBERTA_MODELS
-BERT_WORD_SPACING = ("always", "none")
+#   none:   there is no space between words
+#   real:   <_> where the text has a space, and nothing between other words
+#   both:   <_> where the text has a space, and each word is tokenized as
+#           if there is a space before it.  This is how the authors of
+#           WangchanBERTa finetuned it for NER
+# Each setting other than always is only for WANGCHANBERTA_MODELS
+BERT_WORD_SPACING = ("always", "none", "real", "both")
+# These need to know which words have a space after them.  See SpacedWord
+REAL_WORD_SPACING = ("real", "both")
 DEFAULT_BERT_WORD_SPACING = "always"
 
 # Transformers pretrained on lowercased text whose tokenizers keep the
@@ -80,7 +87,7 @@ def add_word_spacing_args(parser):
     Add --bert_word_spacing to the argparse for a model which uses a transformer
     """
     parser.add_argument('--bert_word_spacing', type=str, default=DEFAULT_BERT_WORD_SPACING, choices=BERT_WORD_SPACING,
-                        help='How to represent word boundaries to the transformer.  always: each word is tokenized as if there is a space before it.  none: no spaces between words, and lowercased, to match the pretraining of the Thai WangchanBERTa.  Default: %(default)s')
+                        help='How to represent word boundaries to the transformer.  always: each word is tokenized as if there is a space before it.  The others are for the Thai WangchanBERTa, and also lowercase the text.  none: no spaces between words.  real: only the actual spaces in the text, to match its pretraining.  both: the actual spaces, along with a space marker before each word.  real and both are not available for NER, as its data does not have the actual spaces.  Default: %(default)s')
 
 def check_word_spacing(model_name, word_spacing):
     """
@@ -90,6 +97,38 @@ def check_word_spacing(model_name, word_spacing):
         raise ValueError("Unknown bert_word_spacing %s.  Expected one of: %s" % (word_spacing, " ".join(BERT_WORD_SPACING)))
     if word_spacing != "always" and model_name not in WANGCHANBERTA_MODELS:
         raise ValueError("bert_word_spacing %s is only for %s, not %s" % (word_spacing, " ".join(WANGCHANBERTA_MODELS), model_name))
+
+class SpacedWord(str):
+    """
+    A word which knows if there is a space after it in the original text
+
+    Otherwise the same as the str, so a sentence with these can be used
+    anywhere the text of a sentence is used, and removing words from a
+    sentence keeps the spaces of the remaining words.
+    """
+    def __new__(cls, text, space_after):
+        word = super().__new__(cls, text)
+        word.space_after = space_after
+        return word
+
+def add_real_spaces(args, doc, data):
+    """
+    If args['bert_word_spacing'] uses the actual spaces, turn the text of each word in data into a SpacedWord
+
+    data: a list of sentences, each a list of words, each a list of fields with the text first.
+    The sentences and words are the same as in doc.
+    A space inside an MWT does not exist, so only the last word of a token can have a space after it.
+    """
+    if args.get('bert_word_spacing') not in REAL_WORD_SPACING:
+        return
+    for sentence, sentence_data in zip(doc.sentences, data):
+        assert len(sentence.words) == len(sentence_data)
+        word_idx = 0
+        for token in sentence.tokens:
+            for word in token.words:
+                space_after = word is token.words[-1] and bool(token.spaces_after)
+                sentence_data[word_idx][0] = SpacedWord(sentence_data[word_idx][0], space_after)
+                word_idx += 1
 
 class TextTooLongError(ValueError):
     """
@@ -1111,16 +1150,22 @@ def tokenize_rinna(tokenizer, data):
         all_word_ids.append(sentence_word_ids)
     return WordTokenized(all_ids, all_word_ids, tokenizer.pad_token_id)
 
-def tokenize_wangchanberta(tokenizer, data):
+def tokenize_wangchanberta(tokenizer, data, word_spacing="none"):
     """
-    Tokenize sentences for WangchanBERTa with no space between words
+    Tokenize sentences for WangchanBERTa, with word_spacing one of none, real, or both
 
     The words are lowercased, and each one is segmented by the
-    tokenizer's own model without a space marker.  The exception is
-    the first word, as SentencePiece puts one space marker at the
-    start of a text.  Whitespace inside a word becomes <_>.  Each piece
-    belongs to exactly one word.  A word left with no pieces gets the
-    pieces of "-", as fix_blank_tokens does for the other transformers.
+    tokenizer's own model.  Only the first word has a space marker, as
+    SentencePiece puts one at the start of a text, unless word_spacing
+    is both, in which case each word has one.
+
+    For real and both, the words must be SpacedWord, and <_> goes
+    between two words with a space between them.  It does not belong
+    to either word.  Whitespace inside a word also becomes <_>, which
+    does belong to that word.
+
+    A word left with no pieces gets the pieces of "-", as
+    fix_blank_tokens does for the other transformers.
 
     Requires a fast tokenizer, as the segmenting uses its model
     """
@@ -1128,6 +1173,10 @@ def tokenize_wangchanberta(tokenizer, data):
         raise ValueError("Tokenizing for WangchanBERTa requires a fast tokenizer")
     normalizer = tokenizer.backend_tokenizer.normalizer
     segmenter = tokenizer.backend_tokenizer.model
+    space_id = tokenizer.convert_tokens_to_ids(WANGCHANBERTA_SPACE)
+    real_spaces = word_spacing in REAL_WORD_SPACING
+    if real_spaces and not all(isinstance(word, SpacedWord) for sentence in data for word in sentence):
+        raise ValueError("bert_word_spacing %s needs to know where the spaces are in the text, which is not available for this data" % word_spacing)
 
     def segment(word, prefix):
         word = normalizer.normalize_str(word.lower())
@@ -1142,7 +1191,10 @@ def tokenize_wangchanberta(tokenizer, data):
         sentence_ids = [tokenizer.cls_token_id]
         sentence_word_ids = [None]
         for word_id, word in enumerate(sentence):
-            piece_ids = segment(word, SPACE_MARKER if word_id == 0 else "")
+            if real_spaces and word_id > 0 and sentence[word_id-1].space_after:
+                sentence_ids.append(space_id)
+                sentence_word_ids.append(None)
+            piece_ids = segment(word, SPACE_MARKER if word_id == 0 or word_spacing == "both" else "")
             sentence_ids.extend(piece_ids)
             sentence_word_ids.extend([word_id] * len(piece_ids))
         sentence_ids.append(tokenizer.sep_token_id)
@@ -1254,11 +1306,11 @@ def extract_rinna_embeddings(model_name, tokenizer, model, data, device, keep_en
     list_offsets = [convert_to_position_list(data[idx], tokenized.word_ids(batch_index=idx)) for idx in range(len(data))]
     return features_from_tokenized(model, tokenizer, tokenized, list_offsets, device, keep_endpoints, detach, bert_layer_mix, position_zero=True)
 
-def extract_wangchanberta_embeddings(model_name, tokenizer, model, data, device, keep_endpoints, detach, bert_layer_mix):
+def extract_wangchanberta_embeddings(model_name, tokenizer, model, data, device, keep_endpoints, detach, bert_layer_mix, word_spacing):
     """
     Extract embeddings from WangchanBERTa, tokenized as tokenize_wangchanberta describes
     """
-    tokenized = tokenize_wangchanberta(tokenizer, data)
+    tokenized = tokenize_wangchanberta(tokenizer, data, word_spacing)
     # tokenize_wangchanberta gives every word at least one piece
     list_offsets = [convert_to_position_list(data[idx], tokenized.word_ids(batch_index=idx)) for idx in range(len(data))]
     return features_from_tokenized(model, tokenizer, tokenized, list_offsets, device, keep_endpoints, detach, bert_layer_mix)
@@ -1331,8 +1383,8 @@ def extract_bert_embeddings(model_name, tokenizer, model, data, device, keep_end
     if "LLaMA" in model_name:
         return extract_llama_embeddings(model_name, tokenizer, model, data, device, keep_endpoints, detach, bert_layer_mix)
 
-    if word_spacing == "none":
-        return extract_wangchanberta_embeddings(model_name, tokenizer, model, data, device, keep_endpoints, detach, bert_layer_mix)
+    if word_spacing != "always":
+        return extract_wangchanberta_embeddings(model_name, tokenizer, model, data, device, keep_endpoints, detach, bert_layer_mix, word_spacing)
 
     if is_rinna_model(model_name):
         return extract_rinna_embeddings(model_name, tokenizer, model, data, device, keep_endpoints, detach, bert_layer_mix)

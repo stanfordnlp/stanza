@@ -12,7 +12,9 @@ import torch
 from tokenizers import Tokenizer, models, normalizers, pre_tokenizers, processors
 from transformers import CamembertConfig, CamembertModel, PreTrainedTokenizerFast
 
-from stanza.models.common.bert_embedding import WANGCHANBERTA_MODELS, cloned_feature, extract_bert_embeddings, tokenize_wangchanberta
+from stanza.models.common.bert_embedding import SpacedWord, WANGCHANBERTA_MODELS, add_real_spaces, cloned_feature, extract_bert_embeddings, tokenize_wangchanberta
+from stanza.models.common.doc import TEXT
+from stanza.utils.conll import CoNLL
 
 pytestmark = [pytest.mark.travis, pytest.mark.pipeline]
 
@@ -87,6 +89,61 @@ def test_extract(tokenizer, model, keep_endpoints):
         positions = [[0] + x + [x[-1] + 1] for x in positions]
     for feature, vectors, position in zip(features, expected, positions):
         assert torch.allclose(feature, vectors[position], atol=1e-5)
+
+def test_tokenize_real_spaces(tokenizer):
+    """
+    <_> goes between words with a space between them, but not at the end, and does not belong to a word
+    """
+    sentence = [SpacedWord("มี", False), SpacedWord("คน", True), SpacedWord("ที่", False), SpacedWord("มี", True)]
+    tokenized = tokenize_wangchanberta(tokenizer, [sentence], "real")
+    assert pieces(tokenizer, tokenized) == ["<s>", "▁มี", "คน", "<_>", "ที่", "มี", "</s>"]
+    assert tokenized.word_ids(batch_index=0) == [None, 0, 1, None, 2, 3, None]
+
+    tokenized = tokenize_wangchanberta(tokenizer, [sentence], "both")
+    assert pieces(tokenizer, tokenized) == ["<s>", "▁มี", "▁", "คน", "<_>", "▁ที่", "▁มี", "</s>"]
+    assert tokenized.word_ids(batch_index=0) == [None, 0, 1, 1, None, 2, 3, None]
+
+    # the last word is not kept, such as when dropping final punctuation
+    tokenized = tokenize_wangchanberta(tokenizer, [sentence[:2]], "real")
+    assert pieces(tokenizer, tokenized) == ["<s>", "▁มี", "คน", "</s>"]
+
+    with pytest.raises(ValueError, match="where the spaces are"):
+        tokenize_wangchanberta(tokenizer, [SENTENCE], "real")
+
+def test_extract_real_spaces(tokenizer, model):
+    """
+    Each word gets the vector of its own last piece, not of the space after it
+    """
+    sentence = [SpacedWord("มี", True), SpacedWord("คน", True)]
+    features = extract_bert_embeddings(WANGCHANBERTA, tokenizer, model, [sentence], "cpu", keep_endpoints=False, word_spacing="real")
+    ids = tokenizer.convert_tokens_to_ids(["<s>", "▁มี", "<_>", "คน", "</s>"])
+    with torch.no_grad():
+        expected = cloned_feature(model(torch.tensor([ids]), output_hidden_states=True).hidden_states)[0]
+    assert torch.allclose(features[0], expected[[1, 3]], atol=1e-5)
+
+SPACES_CONLLU = """
+1	มี	มี	VERB	_	_	0	root	_	SpaceAfter=No
+2	คน	คน	NOUN	_	_	1	obj	_	_
+3-4	ที่มี	_	_	_	_	_	_	_	_
+3	ที่	ที่	ADP	_	_	4	case	_	_
+4	มี	มี	VERB	_	_	1	dep	_	_
+5	คน	คน	NOUN	_	_	4	obj	_	SpaceAfter=No
+""".strip() + "\n\n"
+
+def test_add_real_spaces():
+    """
+    The spaces come from the tokens, so there is no space between the words of an MWT
+    """
+    doc = CoNLL.conll2doc(input_str=SPACES_CONLLU)
+    data = doc.get([TEXT], as_sentences=True)
+    data = [[[word] for word in sentence] for sentence in data]
+
+    add_real_spaces({'bert_word_spacing': 'none'}, doc, data)
+    assert not any(isinstance(word[0], SpacedWord) for word in data[0])
+
+    add_real_spaces({'bert_word_spacing': 'real'}, doc, data)
+    assert [word[0] for word in data[0]] == ["มี", "คน", "ที่", "มี", "คน"]
+    assert [word[0].space_after for word in data[0]] == [False, True, False, True, False]
 
 def test_word_spacing(tokenizer, model):
     """

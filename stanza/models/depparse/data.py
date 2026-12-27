@@ -6,7 +6,7 @@ import torch
 from torch.utils.data import DataLoader as TorchDataLoader
 from torch.utils.data.sampler import Sampler
 
-from stanza.models.common.bert_embedding import filter_data, needs_length_filter
+from stanza.models.common.bert_embedding import REAL_WORD_SPACING, add_real_spaces, filter_data, needs_length_filter
 from stanza.models.common.data import map_to_ids, get_long_tensor, get_float_tensor, sort_all, get_augment_ratio, INITIAL_INVERTED_PUNCT_MARKS, starts_with_initial_mark
 from stanza.models.common.utils import DEFAULT_WORD_CUTOFF, simplify_punct
 from stanza.models.common.vocab import PAD_ID, VOCAB_PREFIX, ROOT_ID, CompositeVocab, CharVocab
@@ -195,6 +195,8 @@ class Dataset:
         self.eval = evaluation
         self.doc = doc
         self.reversed = args.get('reversed', False)
+        if self.reversed and args.get('bert_word_spacing') in REAL_WORD_SPACING:
+            raise ValueError("bert_word_spacing %s does not work with reversed sentences" % args['bert_word_spacing'])
         data = self.load_doc(doc)
 
         # handle vocab
@@ -351,6 +353,7 @@ class Dataset:
         data = doc.get([TEXT, UPOS, XPOS, FEATS, LEMMA, HEAD, DEPREL], as_sentences=True)
         data = self.resolve_none(data)
         data = simplify_punct(data)
+        add_real_spaces(self.args, doc, data)
         if self.reversed:
             data = self.reverse_sentences(data)
         return data

@@ -8,7 +8,7 @@ from torch.utils.data import DataLoader as DL
 from torch.utils.data.sampler import Sampler
 from torch.nn.utils.rnn import pad_sequence
 
-from stanza.models.common.bert_embedding import filter_data, needs_length_filter
+from stanza.models.common.bert_embedding import add_real_spaces, filter_data, needs_length_filter
 from stanza.models.common.data import map_to_ids, get_long_tensor, get_float_tensor, sort_all, starts_with_initial_mark
 from stanza.models.common.utils import DEFAULT_WORD_CUTOFF, simplify_punct
 from stanza.models.common.vocab import PAD_ID, VOCAB_PREFIX, CharVocab
@@ -61,6 +61,7 @@ class Dataset:
         # from this document, in which case the head is not trained on
         # this dataset's batches
         raw = self.load_doc(self.doc, self.tag_columns)
+        add_real_spaces(self.args, self.doc, raw)
         self.has_tags = {name: False for name in self.tag_names}
         for sentence in raw:
             for word in sentence:
