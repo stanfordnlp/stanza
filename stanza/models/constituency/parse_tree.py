@@ -76,18 +76,26 @@ class Tree(StanzaObject):
 
         Returns the value for the top node
         """
-        stack = [(self, iter(self.children), [])]
+        node = self
+        children = iter(self.children)
+        results = []
+        # the parents of the current node, along with their unfinished children and results
+        stack = []
         while True:
-            node, children, results = stack[-1]
-            child = next(children, None)
-            if child is not None:
-                stack.append((child, iter(child.children), []))
-                continue
-            stack.pop()
-            value = combine(node, results)
-            if len(stack) == 0:
-                return value
-            stack[-1][2].append(value)
+            for child in children:
+                if child.children:
+                    stack.append((node, children, results))
+                    node = child
+                    children = iter(child.children)
+                    results = []
+                    break
+                results.append(combine(child, []))
+            else:
+                value = combine(node, results)
+                if not stack:
+                    return value
+                node, children, results = stack.pop()
+                results.append(value)
 
     def __deepcopy__(self, memo):
         """
