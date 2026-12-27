@@ -44,6 +44,19 @@ ESTONIAN_EMPTY_DEPS = """
 """.strip()
 
 
+def test_build_deep_tree():
+    """
+    Test that a tree too deep for recursion can be converted to a proto and back
+    """
+    depth = 20000
+    text = "(ROOT %s (NN last)%s)" % ("(S (NN word) " * depth, ")" * depth)
+    tree = tree_reader.read_trees(text)[0]
+    result, score = java_protobuf_requests.from_tree(java_protobuf_requests.build_tree(tree, 1.0))
+    assert score == 1.0
+    # compared outside the assert, as printing the trees would be rather long
+    same = result == tree
+    assert same
+
 def test_convert_networkx_graph():
     doc = CoNLL.conll2doc(input_str=ESTONIAN_EMPTY_DEPS, ignore_gapping=False)
     deps = doc.sentences[0]._enhanced_dependencies

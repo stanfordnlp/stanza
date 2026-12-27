@@ -28,28 +28,34 @@ def send_request(request, response_type, java_main, classpath=None):
     return response
 
 def add_tree_nodes(proto_tree, tree, score):
-    # add an open node
-    node = proto_tree.nodes.add()
-    node.openNode = True
-    if score is not None:
-        node.score = score
+    """
+    Add the nodes for this tree to the FlattenedParseTree
 
-    # add the content of this node
-    node = proto_tree.nodes.add()
-    node.value = tree.label
+    Each non-leaf is an open node, a node with the label, the children, and a close node.
+    A leaf below the top of the tree is just one node.
+    """
+    # iterators over the children of the nodes which have not been closed yet
+    # it is used instead of recursion so that a very deep tree does not blow up the call stack
+    stack = []
 
-    # add all children...
-    # leaves get just one node
-    # branches are called recursively
-    for child in tree.children:
-        if child.is_leaf():
-            node = proto_tree.nodes.add()
-            node.value = child.label
+    def open_node(node, score=None):
+        proto_node = proto_tree.nodes.add()
+        proto_node.openNode = True
+        if score is not None:
+            proto_node.score = score
+        proto_tree.nodes.add().value = node.label
+        stack.append(iter(node.children))
+
+    open_node(tree, score)
+    while len(stack) > 0:
+        child = next(stack[-1], None)
+        if child is None:
+            stack.pop()
+            proto_tree.nodes.add().closeNode = True
+        elif child.is_leaf():
+            proto_tree.nodes.add().value = child.label
         else:
-            add_tree_nodes(proto_tree, child, None)
-
-    node = proto_tree.nodes.add()
-    node.closeNode = True
+            open_node(child)
 
 def build_tree(tree, score):
     """
@@ -60,8 +66,6 @@ def build_tree(tree, score):
     which follows that layout
 
     The score will be added to the top node (if it is not None)
-
-    Operates by recursively calling add_tree_nodes
     """
     proto_tree = FlattenedParseTree()
     add_tree_nodes(proto_tree, tree, score)
