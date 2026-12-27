@@ -5,7 +5,6 @@ Works by first splitting the input into (, ), and all other tokens,
 then using a stack to turn those tokens into trees.
 """
 
-from collections import deque
 import logging
 import os
 import re
@@ -68,12 +67,11 @@ def read_single_tree(token_iterator, broken_ok):
     """
     # we were called here at a open paren, so start the stack of
     # children with one empty list already on it
-    children_stack = deque()
-    children_stack.append([])
-    text_stack = deque()
-    text_stack.append([])
+    children_stack = [[]]
+    text_stack = [[]]
+    tokens = token_iterator.tokens
 
-    token = next(token_iterator, None)
+    token = next(tokens, None)
     token_iterator.set_mark()
     while token is not None:
         if token == OPEN_PAREN:
@@ -111,7 +109,7 @@ def read_single_tree(token_iterator, broken_ok):
             children_stack[-1].append(child)
         else:
             text_stack[-1].append(token)
-        token = next(token_iterator, None)
+        token = next(tokens, None)
     raise UnclosedTreeError(token_iterator.get_mark())
 
 LINE_SPLIT_RE = re.compile(r"([()])")
@@ -126,7 +124,8 @@ class TokenIterator:
     from the correct line
     """
     def __init__(self):
-        self.token_iterator = iter([])
+        # using this directly is noticeably faster than using next() on the TokenIterator
+        self.tokens = self.read_tokens()
         self.line_num = -1
         self.mark = None
 
@@ -145,23 +144,20 @@ class TokenIterator:
         return self
 
     def __next__(self):
-        n = next(self.token_iterator, None)
-        while n is None:
-            self.line_num = self.line_num + 1
-            line = next(self.line_iterator)
-            if line is None:
-                raise StopIteration
-            line = line.strip()
-            if not line:
-                continue
+        return next(self.tokens)
 
-            pieces = LINE_SPLIT_RE.split(line)
-            pieces = [x.strip() for x in pieces]
-            pieces = [x for x in pieces if x]
-            self.token_iterator = iter(pieces)
-            n = next(self.token_iterator, None)
+    def read_tokens(self):
+        """
+        Yield the tokens from line_iterator, which the subclasses provide
 
-        return n
+        line_num is always the line of the most recent token
+        """
+        for line in self.line_iterator:
+            self.line_num += 1
+            for piece in LINE_SPLIT_RE.split(line):
+                piece = piece.strip()
+                if piece:
+                    yield piece
 
 
 class TextTokenIterator(TokenIterator):
