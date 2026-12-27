@@ -6,6 +6,8 @@ constituency tree, so these tests cover both the comment API itself and the
 Sentence attributes which read and write it.
 """
 
+import time
+
 import pytest
 
 from stanza.models.common.doc import Comment, CommentList, Document, split_comment
@@ -54,6 +56,27 @@ def test_split_comment():
     assert split_comment("# text_en = Hi") == ("text_en", "Hi")
     # a comment with no key at all
     assert split_comment("# newpar") == (None, None)
+    # nothing before the = to use as a key
+    assert split_comment("# = foo") == (None, None)
+    # not a comment
+    assert split_comment("sent_id = 3") == (None, None)
+
+
+@pytest.mark.parametrize("space", [" ", "\t"])
+def test_long_whitespace(space):
+    """
+    A comment with a lot of whitespace should not be slow to read
+
+    The limit is far above the few ms this should take, but well below
+    what it takes if the time is cubic in the length of the comment.
+    """
+    no_key = "#" + space * 4000 + "x"
+    long_value = "# foo = a" + space * 4000 + "b"
+    start = time.perf_counter()
+    doc = CoNLL.conll2doc(input_str="\n".join([no_key, long_value, CONLLU]))
+    assert time.perf_counter() - start < 5
+    assert doc.sentences[0].comments[:2] == [no_key, long_value]
+    assert split_comment(long_value) == ("foo", "a" + space * 4000 + "b")
 
 
 def test_values_from_comments(sentence):
