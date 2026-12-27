@@ -253,8 +253,15 @@ def read_treebank(filename, tree_callback=None):
     Read a treebank and alter the trees to be a simpler format for learning to parse
     """
     logger.info("Reading trees from %s", filename)
-    trees = read_tree_file(filename, tree_callback=tree_callback)
-    trees = [t.prune_none().simplify_labels() for t in trees]
+    # simplifying each tree as it is read means there is only one copy
+    # of the treebank in memory at once
+    def simplify_tree(tree):
+        if tree_callback is not None:
+            tree = tree_callback(tree)
+            if tree is None:
+                return None
+        return tree.prune_none().simplify_labels()
+    trees = read_tree_file(filename, tree_callback=simplify_tree)
 
     illegal_trees = [t for t in trees if len(t.children) > 1]
     if len(illegal_trees) > 0:

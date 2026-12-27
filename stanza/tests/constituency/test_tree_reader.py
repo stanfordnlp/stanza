@@ -129,3 +129,13 @@ def test_read_deep_treebank(tmp_path):
     assert len(trees) == 1
     assert trees[0].depth() == depth + 2
     assert trees[0].children[0].label == "S"
+
+def test_read_treebank_callback(tmp_path):
+    """
+    Test that read_treebank skips a tree if the callback returns None and simplifies the others
+    """
+    tree_file = tmp_path / "callback.mrg"
+    tree_file.write_text("(ROOT (S-FOO (NN a)))\n(ROOT (X (NN b)))\n(ROOT (NP=2 (-NONE- *) (NN c)))\n", encoding="utf-8")
+    callback = lambda tree: None if tree.children[0].label == 'X' else tree
+    trees = tree_reader.read_treebank(str(tree_file), tree_callback=callback)
+    assert [str(x) for x in trees] == ["(ROOT (S (NN a)))", "(ROOT (NP (NN c)))"]
