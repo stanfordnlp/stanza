@@ -59,3 +59,10 @@ def test_same_seed_same_data(tmp_path):
     assert first_build == second_build
     assert first_build != other_seed_build
     assert label_counts(first_build) == {"en": 60, "fr": 40}
+
+
+def test_max_examples(tmp_path):
+    ud_path = write_fake_ud(tmp_path / "ud")
+    capped_build = build(ud_path, tmp_path / "capped", "--max-examples", "20")
+    assert label_counts(capped_build) == {"en": 20, "fr": 20}
+    assert [len(capped_build[split].splitlines()) for split in ("train", "dev", "test")] == [32, 4, 4]

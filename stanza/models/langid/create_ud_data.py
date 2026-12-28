@@ -35,6 +35,8 @@ def parse_args(args=None):
     parser.add_argument("--data-format", help="input data format", choices=["ud", "one-per-line"], default="ud")
     parser.add_argument("--eval-length", help="length of eval strings", type=int, default=10)
     parser.add_argument("--languages", help="list of languages to use, or \"all\"", default=DEFAULT_LANGUAGES)
+    parser.add_argument("--max-examples", help="maximum number of examples per language, applied before the train/dev/test split",
+                        type=int, default=None)
     parser.add_argument("--min-window", help="minimal training example length", type=int, default=10)
     parser.add_argument("--max-window", help="maximum training example length", type=int, default=50)
     parser.add_argument("--ud-path", help="path to ud data")
@@ -61,7 +63,8 @@ def main(args=None):
     for lang_id in tqdm(lang_to_files):
         lang_examples = generate_examples(lang_id, lang_to_files[lang_id], splits=args.splits, 
                                           min_window=args.min_window, max_window=args.max_window, 
-                                          eval_length=args.eval_length, data_format=args.data_format)
+                                          eval_length=args.eval_length, data_format=args.data_format,
+                                          max_examples=args.max_examples)
         for (data_set, save_path) in zip(lang_examples, data_paths):
             with open(save_path, "a") as json_file:
                 for json_entry in data_set:
@@ -93,9 +96,11 @@ def collect_files(ud_path, languages, data_format="ud"):
 
 
 def generate_examples(lang_id, list_of_files, splits=(0.8,0.1,0.1), min_window=10, max_window=50, 
-                      eval_length=10, data_format="ud"):
+                      eval_length=10, data_format="ud", max_examples=None):
     """
     Generate train/dev/test examples for a given language
+
+    If max_examples is set, at most that many examples are kept, chosen at random before the split
     """
     examples = []
     for ud_file in list_of_files:
@@ -105,6 +110,7 @@ def generate_examples(lang_id, list_of_files, splits=(0.8,0.1,0.1), min_window=1
             if validate_sentence(sentence, min_window):
                 examples += sentence_to_windows(sentence, min_window=min_window, max_window=max_window)
     shuffle(examples)
+    examples = examples[:max_examples]
     train_idx = int(splits[0] * len(examples))
     train_set = [example_json(lang_id, example) for example in examples[:train_idx]]
     dev_idx = int(splits[1] * len(examples)) + train_idx
