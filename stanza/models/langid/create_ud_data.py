@@ -118,9 +118,10 @@ def sentences_from_file(ud_file_path, data_format="ud"):
     if data_format == "ud":
         with open(ud_file_path) as ud_file:
             ud_file_contents = ud_file.read().strip()
-            assert "# text = " in ud_file_contents, \
+            assert "# text =" in ud_file_contents, \
                    f"{ud_file_path} does not have expected format, \"# text =\" does not appear"
-            sentences = [x[9:] for x in ud_file_contents.split("\n") if x.startswith("# text = ")]
+            # UD_Vietnamese-VTB writes "# text =" with no space after the =
+            sentences = [x[len("# text ="):].lstrip(" ") for x in ud_file_contents.split("\n") if x.startswith("# text =")]
     elif data_format == "one-per-line":
         with open(ud_file_path) as ud_file:
             sentences = [x for x in ud_file.read().strip().split("\n") if x]
