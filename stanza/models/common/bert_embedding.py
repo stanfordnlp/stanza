@@ -2,6 +2,7 @@ import copy
 import json
 import math
 import logging
+import re
 from contextlib import contextmanager
 import numpy as np
 from packaging import version as pkg_version
@@ -35,6 +36,43 @@ RINNA_MODELS = ("rinna/japanese-roberta-base",)
 
 SPACE_MARKER = "\u2581"
 
+# The Thai WangchanBERTa transformers.  They were pretrained on
+# lowercased text with each space replaced by <_>.  Thai only has
+# spaces between phrases or sentences, not between words.
+#
+# The input we use is lowercased, with <_> at each space in the text,
+# along with the usual space marker before each word.
+# See real_spaces.py and tokenize_wangchanberta
+#
+# In Dec 2026 we compared this with other inputs on UD_Thai-TUD.
+#   markers: only the space marker before each word
+#   none:    lowercased, neither <_> nor space markers
+#   real:    lowercased, only <_>, which is the closest to pretraining
+#   both:    lowercased, <_> and space markers
+#
+# |          | POS dev | POS test | LAS dev | LAS test |
+# | markers  |  91.37  |  91.48   |  76.44  |  76.97   |
+# | none     |  90.95  |  90.96   |         |          |
+# | real     |  91.32  |  91.06   |         |          |
+# | both     |  91.41  |  91.36   |  76.73  |  77.44   |
+#
+# These are the average of 15 models, except 5 for none and real.
+#
+# For NER, we compared markers on the original LST20, which has words
+# for the spaces, with both on LST20 without those words, which is how
+# prepare_ner_dataset converts it
+#
+# |          | NER dev | NER test |
+# | markers  |  81.02  |  79.47   |
+# | both     |  81.39  |  79.63   |
+#
+# These are the average of 10 models.
+#
+# The space markers tell the transformer where the words are, which
+# is most likely why leaving them out is worse.
+WANGCHANBERTA_MODELS = ("airesearch/wangchanberta-base-att-spm-uncased",)
+WANGCHANBERTA_SPACE = "<_>"
+
 # Transformers pretrained on lowercased text whose tokenizers keep the
 # case of the text, such as the byte-level BPE of a RoBERTa model.
 # Capitalized words would become pieces which the transformer rarely or
@@ -60,6 +98,17 @@ def lowercase_input(tokenizer, model_name):
 
 def is_rinna_model(model_name):
     return model_name in RINNA_MODELS
+
+def is_wangchanberta_model(model_name):
+    return model_name in WANGCHANBERTA_MODELS
+
+def uses_real_spaces(model_name):
+    """
+    Whether this transformer can use the spaces in the text
+
+    If so, data for the transformer should have a SpacedWord for each word.  See real_spaces.py
+    """
+    return is_wangchanberta_model(model_name)
 
 class TextTooLongError(ValueError):
     """
@@ -1104,6 +1153,54 @@ def tokenize_rinna(tokenizer, data):
         all_word_ids.append(sentence_word_ids)
     return WordTokenized(all_ids, all_word_ids, tokenizer.pad_token_id)
 
+def tokenize_wangchanberta(tokenizer, data):
+    """
+    Tokenize sentences for WangchanBERTa, with <_> where the text has a space
+
+    data: a list of sentences, each a list of words.  Only a SpacedWord
+    can have a space after it, so there is no <_> between words which
+    are just a str.
+
+    The words are lowercased, and each one is segmented by the
+    tokenizer's own model with a space marker at the start.  The <_>
+    between two words does not belong to either one.  Whitespace inside
+    a word also becomes <_>, which does belong to that word.  A word
+    left with no pieces gets the pieces of "-", as fix_blank_tokens
+    does for the other transformers.
+
+    Requires a fast tokenizer, as the segmenting uses its model
+    """
+    if not tokenizer.is_fast:
+        raise ValueError("Tokenizing for WangchanBERTa requires a fast tokenizer")
+    normalizer = tokenizer.backend_tokenizer.normalizer
+    segmenter = tokenizer.backend_tokenizer.model
+    space_id = tokenizer.convert_tokens_to_ids(WANGCHANBERTA_SPACE)
+
+    def segment(word):
+        word = normalizer.normalize_str(word.lower())
+        word = re.sub(r"\s+", WANGCHANBERTA_SPACE, word)
+        if not word:
+            word = "-"
+        return [token.id for token in segmenter.tokenize(SPACE_MARKER + word)]
+
+    all_ids = []
+    all_word_ids = []
+    for sentence in data:
+        sentence_ids = [tokenizer.cls_token_id]
+        sentence_word_ids = [None]
+        for word_id, word in enumerate(sentence):
+            if word_id > 0 and getattr(sentence[word_id-1], "space_after", False):
+                sentence_ids.append(space_id)
+                sentence_word_ids.append(None)
+            piece_ids = segment(word)
+            sentence_ids.extend(piece_ids)
+            sentence_word_ids.extend([word_id] * len(piece_ids))
+        sentence_ids.append(tokenizer.sep_token_id)
+        sentence_word_ids.append(None)
+        all_ids.append(sentence_ids)
+        all_word_ids.append(sentence_word_ids)
+    return WordTokenized(all_ids, all_word_ids, tokenizer.pad_token_id)
+
 # Each word is represented by the transformer output of its last
 # piece, except with PhoBERT, which uses the first piece (see
 # extract_phobert_embeddings).  In Dec 2026 we tried other ways of
@@ -1207,6 +1304,15 @@ def extract_rinna_embeddings(model_name, tokenizer, model, data, device, keep_en
     list_offsets = [convert_to_position_list(data[idx], tokenized.word_ids(batch_index=idx)) for idx in range(len(data))]
     return features_from_tokenized(model, tokenizer, tokenized, list_offsets, device, keep_endpoints, detach, bert_layer_mix, position_zero=True)
 
+def extract_wangchanberta_embeddings(model_name, tokenizer, model, data, device, keep_endpoints, detach, bert_layer_mix):
+    """
+    Extract embeddings from WangchanBERTa, tokenized as tokenize_wangchanberta describes
+    """
+    tokenized = tokenize_wangchanberta(tokenizer, data)
+    # tokenize_wangchanberta gives every word at least one piece
+    list_offsets = [convert_to_position_list(data[idx], tokenized.word_ids(batch_index=idx)) for idx in range(len(data))]
+    return features_from_tokenized(model, tokenizer, tokenized, list_offsets, device, keep_endpoints, detach, bert_layer_mix)
+
 def extract_base_embeddings(model_name, tokenizer, model, data, device, keep_endpoints, detach, bert_layer_mix):
     #add add_prefix_space = True for RoBerTa-- error if not
     # using attention masks makes contextual embeddings much more useful for downstream tasks
@@ -1271,6 +1377,9 @@ def extract_bert_embeddings(model_name, tokenizer, model, data, device, keep_end
 
     if "LLaMA" in model_name:
         return extract_llama_embeddings(model_name, tokenizer, model, data, device, keep_endpoints, detach, bert_layer_mix)
+
+    if is_wangchanberta_model(model_name):
+        return extract_wangchanberta_embeddings(model_name, tokenizer, model, data, device, keep_endpoints, detach, bert_layer_mix)
 
     if is_rinna_model(model_name):
         return extract_rinna_embeddings(model_name, tokenizer, model, data, device, keep_endpoints, detach, bert_layer_mix)

@@ -2,7 +2,8 @@ import random
 import logging
 import torch
 
-from stanza.models.common.bert_embedding import filter_data, needs_length_filter
+from stanza.models.common.bert_embedding import filter_data, needs_length_filter, uses_real_spaces
+from stanza.models.common.real_spaces import add_real_spaces
 from stanza.models.common.data import map_to_ids, get_long_tensor, sort_all
 from stanza.models.common.utils import load_torch_file
 from stanza.models.common.vocab import PAD_ID, VOCAB_PREFIX
@@ -65,6 +66,8 @@ class DataLoader:
 
         if self.eval:
             raise AssertionError("Vocab must exist for evaluation.")
+        # str() so that a SpacedWord does not become part of the saved model
+        data = [[(str(word[0]), *word[1:]) for word in sent] for sent in data]
         if self.args['charlm']:
             charvocab = CharVocab.load_state_dict(from_model(self.args['charlm_forward_file']))
         else:
@@ -157,6 +160,8 @@ class DataLoader:
         # testing a model with multiple layers of tags
         data = doc.get([TEXT, NER, MULTI_NER], as_sentences=True, from_token=True)
         data = [[[token[0], token[2]] if token[2] else [token[0], (token[1],)] for token in sentence] for sentence in data]
+        if uses_real_spaces(self.args.get('bert_model')):
+            add_real_spaces(doc, data, from_token=True)
         if self.preprocess_tags: # preprocess tags
             if scheme is None:
                 data = process_tags(data, self.args.get('scheme', 'bio'))
