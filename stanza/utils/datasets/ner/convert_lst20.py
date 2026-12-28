@@ -24,15 +24,12 @@ def write_sentence(fout, sentence):
         fout.write('{}\t{}\n'.format(word, tag))
     fout.write('\n')
 
-def convert_lst20(paths, short_name, include_space_char=True):
+def convert_lst20(paths, short_name):
     assert short_name == "th_lst20"
     SHARDS = ("train", "eval", "test")
     BASE_OUTPUT_PATH = paths["NER_DATA_DIR"]
 
     input_split = [(os.path.join(paths["NERBASE"], "thai", "LST20_Corpus", x), x) for x in SHARDS]
-
-    if not include_space_char:
-        short_name = short_name + "_no_ws"
 
     for input_folder, split_type in input_split:
         text_list = [text for text in os.listdir(input_folder) if text[0] == 'T']
@@ -52,37 +49,34 @@ def convert_lst20(paths, short_name, include_space_char=True):
                 for line_idx, line in enumerate(lines):
                     x = line.strip().split('\t')
                     if len(x) > 1:
-                        if x[0] == '_' and not include_space_char:
-                            continue
-                        else:
-                            word, tag = x[0], x[2]
+                        word, tag = x[0], x[2]
 
-                            if tag == "MEA_BI":
-                                tag = "B_MEA"
-                            if tag == "OBRN_B":
-                                tag = "B_BRN"
-                            if tag == "ORG_I":
-                                tag = "I_ORG"
-                            if tag == "PER_I":
-                                tag = "I_PER"
-                            if tag == "LOC_I":
-                                tag = "I_LOC"
-                            if tag == "B" and line_idx + 1 < len(lines):
-                                x_next = lines[line_idx+1].strip().split('\t')
-                                if len(x_next) > 1:
-                                    tag_next = x_next[2]
-                                    if "I_" in tag_next or "E_" in tag_next:
-                                        tag = tag + tag_next[1:]
-                                    else:
-                                        tag = "O"
+                        if tag == "MEA_BI":
+                            tag = "B_MEA"
+                        if tag == "OBRN_B":
+                            tag = "B_BRN"
+                        if tag == "ORG_I":
+                            tag = "I_ORG"
+                        if tag == "PER_I":
+                            tag = "I_PER"
+                        if tag == "LOC_I":
+                            tag = "I_LOC"
+                        if tag == "B" and line_idx + 1 < len(lines):
+                            x_next = lines[line_idx+1].strip().split('\t')
+                            if len(x_next) > 1:
+                                tag_next = x_next[2]
+                                if "I_" in tag_next or "E_" in tag_next:
+                                    tag = tag + tag_next[1:]
                                 else:
                                     tag = "O"
-                            if "ABB" in tag or tag == "DDEM" or tag == "I" or tag == "__":
+                            else:
                                 tag = "O"
-                            if "_" in tag:
-                                tag = tag.replace("_", "-")
+                        if "ABB" in tag or tag == "DDEM" or tag == "I" or tag == "__":
+                            tag = "O"
+                        if "_" in tag:
+                            tag = tag.replace("_", "-")
 
-                            sentence.append((word, tag))
+                        sentence.append((word, tag))
                     else:
                         write_sentence(fout, sentence)
                         sentence = []

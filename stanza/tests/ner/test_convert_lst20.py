@@ -7,12 +7,13 @@ import os
 
 import pytest
 
+from stanza.models.common.doc import Document
 from stanza.tests import *
-from stanza.utils.datasets.ner.convert_lst20 import convert_lst20
+from stanza.utils.datasets.ner.prepare_ner_dataset import DATASET_MAPPING
 
 pytestmark = [pytest.mark.pipeline, pytest.mark.travis]
 
-def run_conversion(tmp_path, documents, include_space_char=True):
+def run_conversion(tmp_path, documents, short_name="th_lst20"):
     """
     Convert documents, a list of lists of sentences, each a list of (word, tag), and return the train sentences
 
@@ -28,10 +29,7 @@ def run_conversion(tmp_path, documents, include_space_char=True):
             text = "\n\n".join("\n".join("%s\tNN\t%s\tO" % word for word in sentence) for sentence in document)
             with open(shard_dir / ("T%05d.txt" % doc_idx), "w", encoding="utf-8") as fout:
                 fout.write(text + "\n")
-    short_name = "th_lst20"
-    convert_lst20({"NERBASE": str(ner_base), "NER_DATA_DIR": str(ner_data)}, short_name, include_space_char)
-    if not include_space_char:
-        short_name = short_name + "_no_ws"
+    DATASET_MAPPING[short_name]({"NERBASE": str(ner_base), "NER_DATA_DIR": str(ner_data)}, short_name)
     with open(ner_data / (short_name + ".train.json"), encoding="utf-8") as fin:
         return json.load(fin)
 
@@ -55,13 +53,18 @@ def test_bioes(tmp_path):
                 ["B-DTM", "E-DTM", "O", "S-LOC", "S-LOC"]]
     assert get_tags(run_conversion(tmp_path, [sentences])) == expected
 
-def test_skip_spaces(tmp_path):
+def test_nows(tmp_path):
     """
-    The tags should still be valid if the end of an entity is a skipped space
+    th_lst20-nows has no words for the spaces, but does have SpaceAfter, and the tags are still valid
     """
-    sentence = [("a", "B_PER"), ("_", "E_PER"), ("b", "O")]
-    result = run_conversion(tmp_path, [[sentence]], include_space_char=False)
-    assert result == [[{"text": "a", "ner": "S-PER"}, {"text": "b", "ner": "O"}]]
+    sentence = [("_", "O"), ("a", "B_PER"), ("_", "E_PER"), ("b", "O"), ("c", "B_ORG"), ("_", "I_ORG"), ("d", "E_ORG"), ("_", "O")]
+    result = run_conversion(tmp_path, [[sentence, [("_", "O")]]], short_name="th_lst20-nows")
+    assert result == [[{"text": "a", "ner": "S-PER"},
+                       {"text": "b", "ner": "O", "misc": "SpaceAfter=No"},
+                       {"text": "c", "ner": "B-ORG"},
+                       {"text": "d", "ner": "E-ORG"}]]
+    tokens = Document(result).sentences[0].tokens
+    assert [token.spaces_after for token in tokens] == [" ", "", " ", " "]
 
 def test_document_boundary(tmp_path):
     """

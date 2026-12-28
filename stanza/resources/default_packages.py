@@ -316,6 +316,7 @@ ner_pretrains = {
     },
     "th": {
         "lst20": "fasttext157",
+        "lst20-nows": "fasttext157",
     },
 }
 

@@ -11,13 +11,10 @@ import os
 import logging
 import json
 
-def convert_nner22(paths, short_name, include_space_char=True):
+def convert_nner22(paths, short_name):
     assert short_name == "th_nner22"
     SHARDS = ("train", "dev", "test")
     BASE_INPUT_PATH = os.path.join(paths["NERBASE"], "thai", "Thai-NNER", "data", "scb-nner-th-2022", "postproc")
-
-    if not include_space_char:
-        short_name = short_name + "_no_ws"
 
     for shard in SHARDS:
         input_path = os.path.join(BASE_INPUT_PATH, "%s.json" % (shard))

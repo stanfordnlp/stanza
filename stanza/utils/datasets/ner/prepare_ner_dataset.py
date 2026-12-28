@@ -296,6 +296,9 @@ LST20 is a Thai NER dataset from 2020
     There should be "train", "eval", "test" directories after downloading
   - Then run
     pytohn3 -m stanza.utils.datasets.ner.prepare_ner_dataset th_lst20
+  - The spaces in the text are words in this dataset, written as _
+    To remove those words and mark the words with no space after
+    them with SpaceAfter=No, use th_lst20-nows instead
 
 Thai-NNER is another Thai NER dataset, from 2022
   - https://github.com/vistec-AI/Thai-NNER
@@ -312,6 +315,7 @@ Thai-NNER is another Thai NER dataset, from 2022
     $NERBASE/thai/Thai-NNER/data/scb-nner-th-2022/postproc/
   - Then run
     pytohn3 -m stanza.utils.datasets.ner.prepare_ner_dataset th_nner22
+  - As with LST20, use th_nner22-nows to not have spaces as words
 
 
 NKJP is a Polish NER dataset
@@ -540,6 +544,7 @@ import stanza.utils.datasets.ner.convert_ijc as convert_ijc
 import stanza.utils.datasets.ner.convert_kk_kazNERD as convert_kk_kazNERD
 import stanza.utils.datasets.ner.convert_lst20 as convert_lst20
 import stanza.utils.datasets.ner.convert_nner22 as convert_nner22
+import stanza.utils.datasets.ner.remove_space_words as remove_space_words
 import stanza.utils.datasets.ner.convert_mr_l3cube as convert_mr_l3cube
 import stanza.utils.datasets.ner.convert_my_ucsy as convert_my_ucsy
 import stanza.utils.datasets.ner.convert_ontonotes as convert_ontonotes
@@ -1296,11 +1301,19 @@ def process_hinercollapsed(paths, short_name):
     in_directory = os.path.join(paths["NERBASE"], "hindi", "HiNER", "data", "collapsed")
     convert_bio_to_json(in_directory, paths["NER_DATA_DIR"], short_name, suffix="conll", shard_names=("train", "validation", "test"))
 
-def process_lst20(paths, short_name, include_space_char=True):
-    convert_lst20.convert_lst20(paths, short_name, include_space_char)
+def process_lst20(paths, short_name):
+    convert_lst20.convert_lst20(paths, short_name)
 
-def process_nner22(paths, short_name, include_space_char=True):
-    convert_nner22.convert_nner22(paths, short_name, include_space_char)
+def process_nner22(paths, short_name):
+    convert_nner22.convert_nner22(paths, short_name)
+
+def process_thai_nows(paths, short_name):
+    """
+    Convert th_lst20 or th_nner22, then make a version where the spaces are not words
+    """
+    base_name = short_name[:-len("-nows")]
+    DATASET_MAPPING[base_name](paths, base_name)
+    remove_space_words.convert_dataset(paths["NER_DATA_DIR"], base_name, short_name)
 
 def process_mr_l3cube(paths, short_name):
     base_output_path = paths["NER_DATA_DIR"]
@@ -1591,7 +1604,9 @@ DATASET_MAPPING = {
     "sv_suc3shuffle":    process_sv_suc3shuffle,
     "tr_starlang":       process_starlang,
     "th_lst20":          process_lst20,
+    "th_lst20-nows":    process_thai_nows,
     "th_nner22":         process_nner22,
+    "th_nner22-nows":   process_thai_nows,
     "zh-hans_ontonotes": process_zh_ontonotes,
 }
 
