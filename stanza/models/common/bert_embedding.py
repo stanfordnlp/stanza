@@ -168,6 +168,28 @@ def update_max_length(model_name, tokenizer):
         tokenizer.model_max_length = 512
 
 
+def limit_max_length(model, tokenizer):
+    """
+    Lower the tokenizer's model_max_length if the model does not have that many positions
+
+    build_cloned_features uses model_max_length to split long sentences.
+
+    RoBERTa style models, including CamemBERT, start counting positions
+    from after the padding_idx, so two of their positions are not usable.
+    Most have 514 positions to make up for that, but WangchanBERTa has
+    512, and so it can only process 510 pieces at once.
+    """
+    embeddings = getattr(model, "embeddings", None)
+    positions = getattr(embeddings, "position_embeddings", None)
+    if not isinstance(positions, torch.nn.Embedding):
+        return
+    max_length = positions.num_embeddings
+    if positions.padding_idx is not None:
+        max_length -= positions.padding_idx + 1
+    if tokenizer.model_max_length > max_length:
+        logger.debug("Lowering the maximum length for %s from %d to %d, the number of positions it can use", tokenizer.name_or_path, tokenizer.model_max_length, max_length)
+        tokenizer.model_max_length = max_length
+
 def model_file_path(model_name, filename, local_files_only=False):
     """
     The path of a file of the model, downloading it if needed, or None if the model has no such file
@@ -675,6 +697,7 @@ def load_bert(model_name, tokenizer_kwargs=None, local_files_only=False, enable_
         with explain_gated_repo(model_name):
             bert_model = AutoModel.from_pretrained(model_name, local_files_only=local_files_only, **model_kwargs)
         bert_tokenizer = load_tokenizer(model_name, tokenizer_kwargs=tokenizer_kwargs, local_files_only=local_files_only)
+        limit_max_length(bert_model, bert_tokenizer)
         if enable_gradient_checkpointing:
             bert_model.gradient_checkpointing_enable()
             # not all versions will enable input grads
