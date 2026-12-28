@@ -20,7 +20,7 @@ import re
 import sys
 
 from pathlib import Path
-from random import randint, random, shuffle
+from random import randint, random, seed, shuffle
 from string import digits
 from tqdm import tqdm
 
@@ -39,6 +39,7 @@ def parse_args(args=None):
     parser.add_argument("--max-window", help="maximum training example length", type=int, default=50)
     parser.add_argument("--ud-path", help="path to ud data")
     parser.add_argument("--save-path", help="path to save data", default=".")
+    parser.add_argument("--seed", help="random seed for shuffling and splitting the examples", type=int, default=1234)
     parser.add_argument("--splits", help="size of train/dev/test splits in percentages", type=splits_from_list, 
                         default="0.8,0.1,0.1")
     args = parser.parse_args(args=args)
@@ -53,6 +54,7 @@ def main(args=None):
     args = parse_args(args=args)
     if isinstance(args.languages, str):
         args.languages = args.languages.split(",")
+    seed(args.seed)
     data_paths = [f"{args.save_path}/{data_split}.jsonl" for data_split in ["train", "dev", "test"]]
     lang_to_files = collect_files(args.ud_path, args.languages, data_format=args.data_format)
     logger.info(f"Building UD data for languages: {','.join(args.languages)}")
@@ -75,7 +77,7 @@ def collect_files(ud_path, languages, data_format="ud"):
     In all cases, the UD path should be a directory with subdirectories for each language
     """
     data_format_to_search_path = {"ud": "*/*.conllu", "one-per-line": "*/*sentences.txt"}
-    ud_files = Path(ud_path).glob(data_format_to_search_path[data_format])
+    ud_files = sorted(Path(ud_path).glob(data_format_to_search_path[data_format]))
     lang_to_files = {}
     for ud_file in ud_files:
         if data_format == "ud":
