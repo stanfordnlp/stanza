@@ -19,7 +19,7 @@ import json
 import torch
 from torch import nn, optim
 
-from stanza.models.common.bert_embedding import add_word_spacing_args
+from stanza.models.common.bert_embedding import REAL_WORD_SPACING, add_word_spacing_args
 from stanza.models.ner.data import DataLoader
 from stanza.models.ner.trainer import Trainer
 from stanza.models.ner import scorer
@@ -198,6 +198,18 @@ def warn_missing_tags(tag_vocab, data_tags, error_msg, bioes_to_bio=False):
             current_tags = set([re.sub("^E-", "I-", re.sub("^S-", "B-", x)) for x in current_tags])
         utils.warn_missing_tags(tag_set, current_tags, current_error_msg)
 
+def check_real_spaces(args, doc, filename):
+    """
+    Raise a ValueError if bert_word_spacing needs the actual spaces, but this data does not have them
+
+    Data with no SpaceAfter looks as if there is a space after each word
+    """
+    if args.get('bert_word_spacing') not in REAL_WORD_SPACING:
+        return
+    # the last word of a sentence can have no space after it in any data
+    if all(token.spaces_after for sentence in doc.sentences for token in sentence.tokens[:-1]):
+        raise ValueError("bert_word_spacing %s needs the actual spaces in the text, but no word in %s has SpaceAfter=No.  For Thai, there are datasets such as th_lst20-nows" % (args['bert_word_spacing'], filename))
+
 def train(args):
     model_file = model_file_name(args)
 
@@ -245,6 +257,7 @@ def train(args):
     with open(args['train_file']) as fin:
         train_doc = Document(json.load(fin))
     logger.info("Loaded %d sentences of training data", len(train_doc.sentences))
+    check_real_spaces(args, train_doc, args['train_file'])
     if len(train_doc.sentences) == 0:
         raise ValueError("File %s exists but has no usable training data" % args['train_file'])
     train_batch = DataLoader(train_doc, args['batch_size'], args, pretrain, vocab=vocab, evaluation=False, scheme=args.get('train_scheme'), max_batch_words=args['max_batch_words'])
@@ -253,6 +266,7 @@ def train(args):
     with open(args['eval_file']) as fin:
         dev_doc = Document(json.load(fin))
     logger.info("Loaded %d sentences of dev data", len(dev_doc.sentences))
+    check_real_spaces(args, dev_doc, args['eval_file'])
     if len(dev_doc.sentences) == 0:
         raise ValueError("File %s exists but has no usable dev data" % args['train_file'])
     dev_batch = DataLoader(dev_doc, args['batch_size'], args, pretrain, vocab=vocab, evaluation=True)
@@ -440,6 +454,7 @@ def evaluate_model(loaded_args, trainer, vocab, eval_file):
     logger.info("Loading data with batch size {}...".format(loaded_args['batch_size']))
     with open(eval_file) as fin:
         doc = Document(json.load(fin))
+    check_real_spaces(loaded_args, doc, eval_file)
     batch = DataLoader(doc, loaded_args['batch_size'], loaded_args, vocab=vocab, evaluation=True, bert_tokenizer=trainer.model.bert_tokenizer)
     bioes_to_bio = loaded_args['train_scheme'] == 'bio' and loaded_args['scheme'] == 'bioes'
     warn_missing_tags(trainer.vocab['tag'], batch.tags, "eval_file", bioes_to_bio=bioes_to_bio)

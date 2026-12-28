@@ -13,7 +13,9 @@ from tokenizers import Tokenizer, models, normalizers, pre_tokenizers, processor
 from transformers import CamembertConfig, CamembertModel, PreTrainedTokenizerFast
 
 from stanza.models.common.bert_embedding import SpacedWord, WANGCHANBERTA_MODELS, add_real_spaces, cloned_feature, extract_bert_embeddings, tokenize_wangchanberta
-from stanza.models.common.doc import TEXT
+from stanza.models.common.doc import Document, TEXT
+from stanza.models.ner.data import DataLoader as NERDataLoader
+from stanza.models.ner_tagger import check_real_spaces
 from stanza.utils.conll import CoNLL
 
 pytestmark = [pytest.mark.travis, pytest.mark.pipeline]
@@ -144,6 +146,28 @@ def test_add_real_spaces():
     add_real_spaces({'bert_word_spacing': 'real'}, doc, data)
     assert [word[0] for word in data[0]] == ["มี", "คน", "ที่", "มี", "คน"]
     assert [word[0].space_after for word in data[0]] == [False, True, False, True, False]
+
+def test_ner_real_spaces():
+    """
+    NER uses the spaces of the tokens in the json, and SpacedWord does not go in the vocab
+    """
+    sentence = [{"text": "มี", "ner": "O", "misc": "SpaceAfter=No"}, {"text": "กรุงเทพ", "ner": "S-LOC"}, {"text": "คน", "ner": "O", "misc": "SpaceAfter=No"}]
+    args = {'bert_word_spacing': 'both', 'shorthand': 'th_test', 'charlm': False, 'emb_finetune_known_only': False, 'lowercase': False, 'scheme': 'bioes'}
+    doc = Document([sentence])
+    check_real_spaces(args, doc, "foo.json")
+    batch = NERDataLoader(doc, 10, args)
+    words = batch[0][0][0]
+    assert words == ("มี", "กรุงเทพ", "คน") or words == ["มี", "กรุงเทพ", "คน"]
+    assert [word.space_after for word in words] == [False, True, False]
+    assert not any(isinstance(unit, SpacedWord) for unit in batch.vocab['delta']._id2unit)
+
+    # with no SpaceAfter, it is not possible to know where the spaces are
+    for word in sentence:
+        word.pop("misc", None)
+    doc = Document([sentence])
+    with pytest.raises(ValueError, match="SpaceAfter=No"):
+        check_real_spaces(args, doc, "foo.json")
+    check_real_spaces({'bert_word_spacing': 'always'}, doc, "foo.json")
 
 def test_word_spacing(tokenizer, model):
     """

@@ -87,7 +87,7 @@ def add_word_spacing_args(parser):
     Add --bert_word_spacing to the argparse for a model which uses a transformer
     """
     parser.add_argument('--bert_word_spacing', type=str, default=DEFAULT_BERT_WORD_SPACING, choices=BERT_WORD_SPACING,
-                        help='How to represent word boundaries to the transformer.  always: each word is tokenized as if there is a space before it.  The others are for the Thai WangchanBERTa, and also lowercase the text.  none: no spaces between words.  real: only the actual spaces in the text, to match its pretraining.  both: the actual spaces, along with a space marker before each word.  real and both are not available for NER, as its data does not have the actual spaces.  Default: %(default)s')
+                        help='How to represent word boundaries to the transformer.  always: each word is tokenized as if there is a space before it.  The others are for the Thai WangchanBERTa, and also lowercase the text.  none: no spaces between words.  real: only the actual spaces in the text, to match its pretraining.  both: the actual spaces, along with a space marker before each word.  For NER, real and both need a dataset with SpaceAfter, such as th_lst20-nows.  Default: %(default)s')
 
 def check_word_spacing(model_name, word_spacing):
     """
@@ -111,17 +111,23 @@ class SpacedWord(str):
         word.space_after = space_after
         return word
 
-def add_real_spaces(args, doc, data):
+def add_real_spaces(args, doc, data, from_token=False):
     """
     If args['bert_word_spacing'] uses the actual spaces, turn the text of each word in data into a SpacedWord
 
     data: a list of sentences, each a list of words, each a list of fields with the text first.
     The sentences and words are the same as in doc.
     A space inside an MWT does not exist, so only the last word of a token can have a space after it.
+    from_token: data has the tokens of each sentence instead of the words, as in NER
     """
     if args.get('bert_word_spacing') not in REAL_WORD_SPACING:
         return
     for sentence, sentence_data in zip(doc.sentences, data):
+        if from_token:
+            assert len(sentence.tokens) == len(sentence_data)
+            for token, token_data in zip(sentence.tokens, sentence_data):
+                token_data[0] = SpacedWord(token_data[0], bool(token.spaces_after))
+            continue
         assert len(sentence.words) == len(sentence_data)
         word_idx = 0
         for token in sentence.tokens:
