@@ -72,6 +72,31 @@ which starts its section of TRANSFORMER_NICKNAMES, such as "# ar" or
 "# sv - swedish", or of each of the languages in MIXED_SECTIONS for
 the sections covering several languages.  --dry_run lists which
 transformers would be checked on which dev files, without loading them.
+
+Complete end to end example on new Czech transformers:
+
+python3 -m stanza.utils.bert.check_transformer_case \
+  ufal/robeczech-base \
+  UWB-AIR/Czert-B-base-cased \
+  fav-kky/FERNET-C5 \
+  fav-kky/FERNET-C5-RoBERTa \
+  FacebookAI/xlm-roberta-large
+
+python3 -m stanza.utils.bert.compare_tokenization dump --only_models \
+    --model cs:ufal/robeczech-base \
+    --model cs:UWB-AIR/Czert-B-base-cased \
+    --model cs:fav-kky/FERNET-C5 \
+    --model cs:fav-kky/FERNET-C5-RoBERTa \
+    --output cs_v5.dump
+
+~/tf4env/bin/python  -m stanza.utils.bert.compare_tokenization dump --only_models \
+    --model cs:ufal/robeczech-base \
+    --model cs:UWB-AIR/Czert-B-base-cased \
+    --model cs:fav-kky/FERNET-C5 \
+    --model cs:fav-kky/FERNET-C5-RoBERTa \
+    --output cs_v4.dump
+
+python3 stanza/utils/bert/compare_tokenization.py compare cs_v4.dump cs_v5.dump
 """
 
 import argparse
