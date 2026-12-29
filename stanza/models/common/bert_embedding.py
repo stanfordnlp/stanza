@@ -89,6 +89,8 @@ def update_max_length(model_name, tokenizer):
                       'AiLab-IMCS-UL/lv-roberta-base',
                       'AiLab-IMCS-UL/lvbert',
                       'EMBEDDIA/litlat-bert',
+                      # has 514 positions, but the last two are not trained
+                      'rinna/japanese-roberta-base',
                       ):
         tokenizer.model_max_length = 512
 
