@@ -38,6 +38,16 @@ def rebuild_text(words):
 def doc():
     return CoNLL.conll2doc(input_str=SPACES_CONLLU)
 
+def test_spaced_word_shadowing():
+    """
+    Adding to SpacedWord should not replace anything which already exists in str, other than the constructor
+    """
+    word = SpacedWord("คน", True)
+    in_str = set(dir(str))
+    assert set(vars(SpacedWord)) & in_str == {"__new__", "__doc__"}
+    assert vars(word) == {"space_after": True}
+    assert not set(vars(word)) & in_str
+
 def test_words(doc):
     """
     The spaces come from the tokens, so there is no space between the words of an MWT
