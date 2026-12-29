@@ -1079,6 +1079,12 @@ TRANSFORMER_NICKNAMES = {
     # may also work on Macedonian?  the Macedonian UD is not large enough for building models, though
     "MaCoCu/BERTovski": "bertovski",
 
+    # cs
+    "ufal/robeczech-base":         "robeczech-base",
+    "UWB-AIR/Czert-B-base-cased":  "czert-b-base-cased",
+    "fav-kky/FERNET-C5":           "fernet-c5",
+    "fav-kky/FERNET-C5-RoBERTa":   "fernet-c5-roberta",
+
     # de
     "google-bert/bert-base-german-cased": "bert-base-german-cased",
     "dbmdz/bert-base-german-cased": "dbmdz-bert-german-cased",
