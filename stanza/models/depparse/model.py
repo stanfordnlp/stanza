@@ -429,7 +429,7 @@ class EnsembleGraphParser(BaseParser):
             loss = 0
             preds = []
             preds.append(F.log_softmax(unlabeled_scores, 2).detach().cpu().numpy())
-            preds.append(deprel_scores.max(3)[1].detach().cpu().numpy())
+            preds.append(deprel_scores.max(3)[1].detach().cpu().numpy() + VOCAB_PREFIX_SIZE)
             preds.append(F.log_softmax(deprel_scores, 3).detach().cpu().numpy())
 
         return loss, preds

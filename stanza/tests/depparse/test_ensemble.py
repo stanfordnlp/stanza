@@ -18,6 +18,7 @@ import torch
 
 from stanza.models import parser
 from stanza.models.common import pretrain
+from stanza.models.depparse.data import DataLoader
 from stanza.models.depparse.ensemble import build_ensemble
 from stanza.models.depparse.model import EnsembleGraphParser
 from stanza.models.depparse.trainer import Trainer
@@ -25,6 +26,7 @@ from stanza.models.depparse.transition.model import EnsembleTransitionParser
 from stanza.tests import TEST_WORKING_DIR
 from stanza.tests.depparse.parser_training import run_training
 from stanza.tests.depparse.test_parser import TRAIN_DATA, DEV_DATA
+from stanza.utils.conll import CoNLL
 
 pytestmark = [pytest.mark.pipeline, pytest.mark.travis]
 
@@ -66,3 +68,22 @@ class TestEnsemble:
     def test_transition_ensemble(self, tmp_path, wordvec_pretrain_file):
         trainer = self.run_ensemble_test(tmp_path, wordvec_pretrain_file, model_type="transition")
         assert isinstance(trainer.model, EnsembleTransitionParser)
+
+    # the transition parser does not implement resolve_head_constraints
+    @pytest.mark.parametrize("model_type,resolve_head_constraints", [("graph", False), ("graph", True), ("transition", False)])
+    def test_same_model(self, tmp_path, wordvec_pretrain_file, model_type, resolve_head_constraints):
+        """
+        An ensemble of two copies of a model should have the same heads and deprels as the model
+        """
+        pt = pretrain.Pretrain(wordvec_pretrain_file)
+        run_training(tmp_path, wordvec_pretrain_file, TRAIN_DATA, DEV_DATA, model_type=model_type, save_name="p.pt")
+        model_name = str(tmp_path / "p.pt")
+        trainer = Trainer.load(model_name, pt)
+        ensemble, _ = build_ensemble(trainer.args, pt, [model_name, model_name], foundation_cache=None, device=None)
+
+        def predict(trainer):
+            doc = CoNLL.conll2doc(input_str=DEV_DATA)
+            batches = DataLoader(doc, 100, trainer.args, pt, vocab=trainer.vocab, evaluation=True)
+            return [sentence for batch in batches for sentence in trainer.predict(batch, resolve_head_constraints=resolve_head_constraints)]
+
+        assert predict(ensemble) == predict(trainer)
