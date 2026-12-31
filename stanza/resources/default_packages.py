@@ -527,6 +527,18 @@ TRANSFORMERS = {
     # rmihaylov/bert-base-bg                  92.78  94.09
     "bg": "rmihaylov/bert-base-bg",
 
+    # PDTC results, 1 run each, dev / test
+    #   transformer           POS              depparse
+    #   robeczech-base        97.12 / 96.93    95.31 / 94.80
+    #   fernet-c5             97.01 / 96.86    95.37 / 94.81
+    #   czert-b-base-cased    97.02 / 96.84    95.00 / 94.50
+    #   pavlov-slavic-bert    96.70 / 96.37    94.81 / 94.26
+    #   fernet-c5-roberta     96.55 / 96.27    94.71 / 94.12
+    #   no transformer        94.23 / 93.80    93.28 / 92.71
+    # robeczech and fernet-c5 are tied on depparse, and robeczech is
+    # slightly ahead on POS.  both are CC BY-NC-SA, as is PDTC itself
+    "cs": "ufal/robeczech-base",
+
     # https://huggingface.co/Maltehb/danish-bert-botxo
     # contrary to normal expectations, this hurts F1
     # on a dev split by about 1 F1
