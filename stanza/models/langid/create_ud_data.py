@@ -20,7 +20,7 @@ import re
 import sys
 
 from pathlib import Path
-from random import randint, random, shuffle
+from random import randint, random, seed, shuffle
 from string import digits
 from tqdm import tqdm
 
@@ -35,10 +35,13 @@ def parse_args(args=None):
     parser.add_argument("--data-format", help="input data format", choices=["ud", "one-per-line"], default="ud")
     parser.add_argument("--eval-length", help="length of eval strings", type=int, default=10)
     parser.add_argument("--languages", help="list of languages to use, or \"all\"", default=DEFAULT_LANGUAGES)
+    parser.add_argument("--max-examples", help="maximum number of examples per language, applied before the train/dev/test split",
+                        type=int, default=None)
     parser.add_argument("--min-window", help="minimal training example length", type=int, default=10)
     parser.add_argument("--max-window", help="maximum training example length", type=int, default=50)
     parser.add_argument("--ud-path", help="path to ud data")
     parser.add_argument("--save-path", help="path to save data", default=".")
+    parser.add_argument("--seed", help="random seed for shuffling and splitting the examples", type=int, default=1234)
     parser.add_argument("--splits", help="size of train/dev/test splits in percentages", type=splits_from_list, 
                         default="0.8,0.1,0.1")
     args = parser.parse_args(args=args)
@@ -53,13 +56,15 @@ def main(args=None):
     args = parse_args(args=args)
     if isinstance(args.languages, str):
         args.languages = args.languages.split(",")
+    seed(args.seed)
     data_paths = [f"{args.save_path}/{data_split}.jsonl" for data_split in ["train", "dev", "test"]]
     lang_to_files = collect_files(args.ud_path, args.languages, data_format=args.data_format)
     logger.info(f"Building UD data for languages: {','.join(args.languages)}")
     for lang_id in tqdm(lang_to_files):
         lang_examples = generate_examples(lang_id, lang_to_files[lang_id], splits=args.splits, 
                                           min_window=args.min_window, max_window=args.max_window, 
-                                          eval_length=args.eval_length, data_format=args.data_format)
+                                          eval_length=args.eval_length, data_format=args.data_format,
+                                          max_examples=args.max_examples)
         for (data_set, save_path) in zip(lang_examples, data_paths):
             with open(save_path, "a") as json_file:
                 for json_entry in data_set:
@@ -75,7 +80,7 @@ def collect_files(ud_path, languages, data_format="ud"):
     In all cases, the UD path should be a directory with subdirectories for each language
     """
     data_format_to_search_path = {"ud": "*/*.conllu", "one-per-line": "*/*sentences.txt"}
-    ud_files = Path(ud_path).glob(data_format_to_search_path[data_format])
+    ud_files = sorted(Path(ud_path).glob(data_format_to_search_path[data_format]))
     lang_to_files = {}
     for ud_file in ud_files:
         if data_format == "ud":
@@ -91,9 +96,11 @@ def collect_files(ud_path, languages, data_format="ud"):
 
 
 def generate_examples(lang_id, list_of_files, splits=(0.8,0.1,0.1), min_window=10, max_window=50, 
-                      eval_length=10, data_format="ud"):
+                      eval_length=10, data_format="ud", max_examples=None):
     """
     Generate train/dev/test examples for a given language
+
+    If max_examples is set, at most that many examples are kept, chosen at random before the split
     """
     examples = []
     for ud_file in list_of_files:
@@ -103,6 +110,7 @@ def generate_examples(lang_id, list_of_files, splits=(0.8,0.1,0.1), min_window=1
             if validate_sentence(sentence, min_window):
                 examples += sentence_to_windows(sentence, min_window=min_window, max_window=max_window)
     shuffle(examples)
+    examples = examples[:max_examples]
     train_idx = int(splits[0] * len(examples))
     train_set = [example_json(lang_id, example) for example in examples[:train_idx]]
     dev_idx = int(splits[1] * len(examples)) + train_idx
@@ -118,9 +126,10 @@ def sentences_from_file(ud_file_path, data_format="ud"):
     if data_format == "ud":
         with open(ud_file_path) as ud_file:
             ud_file_contents = ud_file.read().strip()
-            assert "# text = " in ud_file_contents, \
+            assert "# text =" in ud_file_contents, \
                    f"{ud_file_path} does not have expected format, \"# text =\" does not appear"
-            sentences = [x[9:] for x in ud_file_contents.split("\n") if x.startswith("# text = ")]
+            # UD_Vietnamese-VTB writes "# text =" with no space after the =
+            sentences = [x[len("# text ="):].lstrip(" ") for x in ud_file_contents.split("\n") if x.startswith("# text =")]
     elif data_format == "one-per-line":
         with open(ud_file_path) as ud_file:
             sentences = [x for x in ud_file.read().strip().split("\n") if x]
