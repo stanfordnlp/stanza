@@ -98,6 +98,23 @@ def clean_props_file(props_file):
             os.remove(props_file)
 
 
+def check_port_available(host, port):
+    """
+    Raises a socket.error if something is already listening on the port
+
+    Connections to a server which recently stopped can stay in TIME_WAIT for up to a minute or so.
+    A new server can still use the port, so this must not treat those connections as an error.
+    """
+    # With SO_REUSEADDR, macOS lets us bind localhost even if a server is listening on all addresses,
+    # and vice versa, so we need to check both
+    for address in (host, ""):
+        with contextlib.closing(socket.socket(socket.AF_INET, socket.SOCK_STREAM)) as sock:
+            # On Windows, SO_REUSEADDR would allow for using a port which is in use
+            if os.name == 'posix':
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            sock.bind((address, port))
+
+
 class RobustService(object):
     """ Service that resuscitates itself if it is not available. """
     CHECK_ALIVE_TIMEOUT = 120
@@ -129,17 +146,16 @@ class RobustService(object):
     def start(self):
         if self.start_cmd:
             if self.host and self.port:
-                with contextlib.closing(socket.socket(socket.AF_INET, socket.SOCK_STREAM)) as sock:
-                    try:
-                        sock.bind((self.host, self.port))
-                    except socket.error as e:
-                        if self.ignore_binding_error:
-                            logger.info(f"Connecting to existing CoreNLP server at {self.host}:{self.port}")
-                            self.server = None
-                            return
-                        else:
-                            raise PermanentlyFailedException("Error: unable to start the CoreNLP server on port %d "
-                                                             "(possibly something is already running there)" % self.port) from e
+                try:
+                    check_port_available(self.host, self.port)
+                except socket.error as e:
+                    if self.ignore_binding_error:
+                        logger.info(f"Connecting to existing CoreNLP server at {self.host}:{self.port}")
+                        self.server = None
+                        return
+                    else:
+                        raise PermanentlyFailedException("Error: unable to start the CoreNLP server on port %d "
+                                                         "(possibly something is already running there)" % self.port) from e
             if self.be_quiet:
                 # Issue #26: subprocess.DEVNULL isn't supported in python 2.7.
                 if hasattr(subprocess, 'DEVNULL'):
